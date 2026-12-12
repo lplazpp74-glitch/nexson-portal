@@ -143,7 +143,7 @@ async function refreshCore() {
 // ───────────────────────── HOME PAGE ─────────────────────────
 function renderHome() {
   const s = state.summary || {
-    clientVersion: "3.8.0",
+    clientVersion: null,
     launcherVersion: null,
     minecraftVersion: "1.21.11 Fabric",
     settings: { betaPriceRub: 150, plans: [] },
@@ -172,7 +172,7 @@ function renderHome() {
         </div>
 
         <div aria-hidden="true" class="shoot"></div>
-        <div class="scene-tag" aria-hidden="true">✦ &nbsp; NEXSON &nbsp; / &nbsp; 01</div>
+        <div class="scene-tag">✦ &nbsp; NEXSON &nbsp; / &nbsp; ${s.clientVersion ? "V" + esc(s.clientVersion) : "FABRIC"}</div>
       </section>
       <section class="section">
         <div class="section-head">
@@ -463,7 +463,7 @@ function renderProfilePage() {
             }
             <a href="/support" data-link class="btn">Поддержка</a>
           </div>
-          <p class="small muted" style="margin:10px 0 0">Клиент обновляется автоматически внутри лаунчера после входа.</p>
+          <p class="small muted" style="margin:10px 0 0">После входа лаунчер отдельно проверяет версии клиента и ресурсов.</p>
         </div>
 
         <div class="card">

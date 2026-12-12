@@ -380,49 +380,6 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    // One-time signed migration of the two pre-approved 2.0.2 binaries.
-    if (method === "POST" && pathname === "/api/migrate-2-0-2") {
-      const expected = "27f9ef967efc9e360ae64aede3bf4dbeda2245c09fbb41be43a7467882d01613";
-      const signed = Buffer.from(req.headers["x-release-signature"] || "", "base64");
-      if (process.uptime()>1800 || !crypto.verify(null, Buffer.from(expected), `-----BEGIN PUBLIC KEY-----
-MCowBQYDK2VwAyEATfcZ2Ny9kFwlH2thjUKbr7oSbA1IlFzoJKsb1hKKpUQ=
------END PUBLIC KEY-----
-`, signed))
-        return sendJson(res,403,{ok:false});
-      if (store.state.migrated202) return sendJson(res,409,{ok:false});
-      if (!store.pgPool && process.env.NODE_ENV==="production") return sendJson(res,503,{ok:false});
-      const data = await readRawBuffer(req, 22159859);
-      if (crypto.createHash("sha256").update(data).digest("hex") !== expected)
-        return sendJson(res,400,{ok:false});
-      const patch=data.subarray(0,6484322), exe=data.subarray(6484322);
-      const artifacts={client:await store.putArtifact(patch),launcher:await store.putArtifact(exe)};
-      for (const hash of Object.values(artifacts)) {
-        if (!await store.getArtifact(hash)) throw new Error("Missing artifact");
-      }
-      const slots=store.state.releases;
-      if (store.state.migrated202 || Object.values(slots).some(s=>s && !["2.0.1","2.0.1-beta","2.0.0"].includes(s.version)))
-        return sendJson(res,409,{ok:false});
-      const publishedAt=new Date().toISOString();
-      const files=inspectZipBuffer(patch).files;
-      for(const kind of ["client","launcher"]) for(const channel of ["stable","beta"]) {
-        const slot=kind+"_"+channel, beta=channel==="beta", id=crypto.randomUUID();
-        const version=beta?"2.0.2-beta":"2.0.2";
-        const changelog=kind==="client"?"Единое облако Nexson, профиль и команды на новом портале.":"Раздельное обновление клиента и ресурсов. Исправлена установка тяжёлых файлов.";
-        slots[slot]={id,slot,version,kind,beta,publishedAt,changelog,artifact:artifacts[kind],
-          sha256:artifacts[kind],size:kind==="client"?patch.length:exe.length,files:kind==="client"?files:[]};
-        store.state.changelog.unshift({id,kind,version,channel,beta,date:publishedAt,changes:[changelog]});
-      }
-      slots.heavy_resources={id:crypto.randomUUID(),slot:"heavy_resources",kind:"heavy",version:"2.0.2",
-        originalName:"nexon-resources-1.21.11.jar",publishedAt,size:308005144,files:[],beta:false,
-        sha256:"d804f713b41a4b0bfa477bc0bfa4f561463ece8dc0c53516f068d8092b3d573f",
-        externalUrl:"https://media.githubusercontent.com/media/lplazpp74-glitch/nexson-portal/c63f3d35e456b72bc0f45d089791f1bd56d702af/nexon-resources-1.21.11.jar"};
-      store.state.migrated202=true;
-      store.logEvent("release_publish","Перенос подписанного релиза 2.0.2 в Neon",artifacts);
-      await store.save();
-      return sendJson(res,200,{ok:true,artifacts});
-    }
-    // End signed migration.
-
     // ───────────────────────── PUBLIC INFO ─────────────────────────
     if (method === "GET" && pathname === "/api/public/summary") {
       const clientStable = store.state.releases.client_stable;
@@ -431,6 +388,7 @@ MCowBQYDK2VwAyEATfcZ2Ny9kFwlH2thjUKbr7oSbA1IlFzoJKsb1hKKpUQ=
         ok: true,
         clientVersion: clientStable?.version || null,
         resourceVersion: store.state.releases.heavy_resources?.version || null,
+        resourceSize: store.state.releases.heavy_resources?.size || 0,
         launcherVersion: launcherStable?.version || null,
         minecraftVersion: "1.21.11 Fabric",
         hasLauncherFile: Boolean(launcherStable || store.state.releases.launcher_beta),
@@ -1592,6 +1550,13 @@ MCowBQYDK2VwAyEATfcZ2Ny9kFwlH2thjUKbr7oSbA1IlFzoJKsb1hKKpUQ=
 });
 
 await store.init();
+// Verify each distinct stored build once on boot, before advertising it.
+const checked = new Map();
+for (const slot of Object.values(store.state.releases)) {
+  if (!slot?.artifact) continue;
+  if (!checked.has(slot.artifact)) checked.set(slot.artifact, Boolean(await store.getArtifact(slot.artifact)));
+  if (!checked.get(slot.artifact)) throw new Error("Missing or damaged release: " + slot.slot);
+}
 server.listen(PORT, () => {
   console.log(`\n  Nexson Portal запущен: http://localhost:${PORT}`);
 });
