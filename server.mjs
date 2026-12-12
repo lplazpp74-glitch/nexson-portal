@@ -226,14 +226,19 @@ function getLauncherSession(req, bodyToken = null) {
   return { user, decoded };
 }
 
-function buildLauncherProfilePayload(user, sessionToken = null) {
+function buildLauncherProfilePayload(user, sessionToken = null, req = null) {
   const access = store.resolveAccess(user);
+  let avatarUrl = user.avatarUrl || "";
+  if (avatarUrl.startsWith("data:image/") && req) {
+    const hash = crypto.createHash("sha1").update(avatarUrl).digest("hex").slice(0, 8);
+    avatarUrl = `${getPublicBaseUrl(req)}/api/avatar/${user.uid}?v=${hash}`;
+  }
   const payload = {
     ok: true,
     uid: user.uid,
     nickname: user.username,
     username: user.username,
-    avatarUrl: user.avatarUrl || "",
+    avatarUrl,
     plan: access.plan,
     planLabel: access.planLabel,
     expiresAt: access.lifetime ? null : access.expiresAt,
@@ -410,6 +415,44 @@ const server = http.createServer(async (req, res) => {
           releases: store.state.changelog.length,
         },
       });
+    }
+
+    if (method === "GET" && pathname === "/api/public/manifest") {
+      const clientStable = store.state.releases.client_stable;
+      const launcherStable = store.state.releases.launcher_stable;
+      const base = getPublicBaseUrl(req);
+      return sendJson(res, 200, {
+        ok: true,
+        version: clientStable?.version || "3.8.0",
+        channel: "stable",
+        launcherVersion: launcherStable?.version || "2.0.0",
+        launcherChannel: "stable",
+        launcherDownloadUrl: launcherStable ? `${base}/download/launcher.exe` : null,
+        launcherSha256: launcherStable?.sha256 || "",
+        launcherChangelog: launcherStable?.changelog || "",
+      });
+    }
+
+    const avatarMatch = pathname.match(/^\/api\/avatar\/(\d+)$/);
+    if (method === "GET" && avatarMatch) {
+      const uid = Number(avatarMatch[1]);
+      const user = store.state.users.find((u) => u.uid === uid);
+      if (!user || !user.avatarUrl || !user.avatarUrl.startsWith("data:image/")) {
+        res.writeHead(404);
+        return res.end("Not found");
+      }
+      const match = user.avatarUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      if (!match) {
+        res.writeHead(404);
+        return res.end("Invalid avatar");
+      }
+      const buf = Buffer.from(match[2], "base64");
+      res.writeHead(200, {
+        "Content-Type": match[1],
+        "Content-Length": buf.length,
+        "Cache-Control": "public, max-age=300",
+      });
+      return res.end(buf);
     }
 
     // ───────────────────────── WEB AUTH (ACCOUNT-BASED) ─────────────────────────
@@ -798,7 +841,7 @@ const server = http.createServer(async (req, res) => {
         launcherVersion: body.launcherVersion || "unknown",
       });
       store.save();
-      return sendJson(res, 200, buildLauncherProfilePayload(user, sessionToken));
+      return sendJson(res, 200, buildLauncherProfilePayload(user, sessionToken, req));
     }
 
     // Launcher 1-click Web Auto-Login: Step 1 — Launcher creates a device code & opens browser
@@ -878,7 +921,7 @@ const server = http.createServer(async (req, res) => {
         SESSION_SECRET,
         60 * 60 * 24 * 30
       );
-      return sendJson(res, 200, buildLauncherProfilePayload(user, sessionToken));
+      return sendJson(res, 200, buildLauncherProfilePayload(user, sessionToken, req));
     }
 
     if (method === "POST" && pathname === "/api/auth/verify") {
@@ -894,7 +937,7 @@ const server = http.createServer(async (req, res) => {
       if (!access.active) {
         return sendJson(res, 403, { ok: false, code: "SUBSCRIPTION_EXPIRED", message: "Подписка истекла" });
       }
-      return sendJson(res, 200, buildLauncherProfilePayload(session.user));
+      return sendJson(res, 200, buildLauncherProfilePayload(session.user, null, req));
     }
 
     if (method === "GET" && pathname === "/api/manifest") {
