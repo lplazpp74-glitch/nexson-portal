@@ -2,11 +2,11 @@ let cpu,TextStreamer,criteria;
 async function loadCpu(){
   const lib=await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.8.1/dist/transformers.min.js");
   lib.env.allowLocalModels=false;
-  lib.env.backends.onnx.wasm.numThreads=1;
+  lib.env.backends.onnx.wasm.numThreads=self.crossOriginIsolated?Math.min(4,navigator.hardwareConcurrency||2):1;
   TextStreamer=lib.TextStreamer;
   criteria=new lib.InterruptableStoppingCriteria();
   cpu=await lib.pipeline("text-generation","onnx-community/Qwen2.5-0.5B-Instruct",{
-    device:"wasm",dtype:"q8",
+    device:"wasm",dtype:"q4",
     progress_callback:e=>{
       if(e.status==="progress" && e.file.endsWith(".onnx"))postMessage({progress:Math.round(e.progress||0)});
     }
@@ -18,7 +18,7 @@ async function cpuReply(messages){
   const streamer=new TextStreamer(cpu.tokenizer,{
     skip_prompt:true,skip_special_tokens:true,callback_function:token=>postMessage({token})
   });
-  await cpu(messages,{streamer,stopping_criteria:[criteria],max_new_tokens:384,do_sample:false,return_full_text:false});
+  await cpu(messages,{streamer,stopping_criteria:[criteria],max_new_tokens:220,do_sample:false,return_full_text:false});
   postMessage({done:true});
 }
 // Loaded on explicit request. Model weights stay in the browser's own cache.

@@ -69,7 +69,7 @@ export function mountAssistant(host,uid,{esc,toast,js,open,example}){
     input.disabled=busy||loading;
     load.hidden=ready;
     load.textContent=mode.value?"Загрузить":"Включить Qwen";
-    status.textContent=loading?"Подключение…":ready?"Qwen работает на этом устройстве":mode.value==="cpu"?"Около 550 МБ при первом запуске. Работает на процессоре, данные остаются в браузере.":mode.value?
+    status.textContent=loading?"Подключение…":ready?"Qwen работает на этом устройстве":mode.value==="cpu"?"Около 350 МБ (q4). Процессор медленнее (2–6 т/с); для скорости 30–80 т/с выберите Qwen3 · 0.6B.":mode.value?
       "Первая загрузка около "+(mode.value==="0.6B"?"400 МБ":"1 ГБ")+". Нужен WebGPU. Сообщения остаются в браузере.":
       "Правки HUD доступны сразу. Включи Qwen для свободного разговора.";
     input.placeholder=ready?"Спроси о чём угодно…":"Например, сделай синий пинг справа…";
