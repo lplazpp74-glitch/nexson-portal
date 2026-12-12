@@ -226,6 +226,19 @@ function getLauncherSession(req, bodyToken = null) {
   return { user, decoded };
 }
 
+function getCloudSession(req) {
+  const authHeader = String(req.headers["authorization"] || "");
+  const token = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  if (!token) return null;
+  const decoded = verifyToken(token, SESSION_SECRET);
+  if (!decoded || (decoded.kind !== "cloud" && decoded.kind !== "launcher")) return null;
+  const user = store.findUserById(decoded.sub);
+  if (!user || user.banned) return null;
+  const access = store.resolveAccess(user);
+  if (!access.active) return null;
+  return { user, decoded };
+}
+
 function buildLauncherProfilePayload(user, sessionToken = null, req = null) {
   const access = store.resolveAccess(user);
   let avatarUrl = user.avatarUrl || "";
@@ -637,6 +650,122 @@ const server = http.createServer(async (req, res) => {
       };
       store.save();
       return sendJson(res, 200, { ok: true, cloudPrivacy: user.cloudPrivacy });
+    }
+
+    // ───────────────────────── CLOUD CONFIGS & FRIENDS (/v1/*) ─────────────────────────
+    if (method === "POST" && pathname === "/v1/session") {
+      const body = await readJsonBody(req);
+      const session = getLauncherSession(req, body.sessionToken);
+      if (!session) {
+        return sendJson(res, 401, { ok: false, code: "UNAUTHORIZED", message: "Сессия недействительна или истекла" });
+      }
+      const reqHwid = normalizeHwid(body.hwid);
+      if (session.user.hwid && reqHwid && session.user.hwid !== reqHwid) {
+        return sendJson(res, 403, { ok: false, code: "HWID_MISMATCH", message: "Устройство не совпадает с привязанным HWID" });
+      }
+      const access = store.resolveAccess(session.user);
+      if (!access.active) {
+        return sendJson(res, 403, { ok: false, code: "SUBSCRIPTION_EXPIRED", message: "Подписка не активна" });
+      }
+      const cloudToken = signToken(
+        { kind: "cloud", sub: session.user.id, uid: session.user.uid },
+        SESSION_SECRET,
+        3600
+      );
+      return sendJson(res, 200, {
+        ok: true,
+        token: cloudToken,
+        uid: session.user.uid,
+        nickname: session.user.username,
+        expires_in: 3600,
+      });
+    }
+
+    if (method === "GET" && pathname === "/v1/configs") {
+      const cs = getCloudSession(req);
+      if (!cs) return sendJson(res, 401, { ok: false, code: "UNAUTHORIZED", message: "Сессия недействительна или истекла" });
+      if (!Array.isArray(store.state.cloudConfigs)) store.state.cloudConfigs = [];
+      const toMeta = (c) => ({
+        id: c.id,
+        name: c.name,
+        shared: Boolean(c.shared),
+        owner_uid: c.owner_uid,
+        nickname: c.nickname,
+        updated_at: c.updated_at,
+      });
+      const mine = store.state.cloudConfigs.filter((c) => c.owner_uid === cs.user.uid).map(toMeta);
+      const available = store.state.cloudConfigs
+        .filter((c) => c.shared && c.owner_uid !== cs.user.uid)
+        .map(toMeta);
+      return sendJson(res, 200, { ok: true, mine, available });
+    }
+
+    if (method === "POST" && pathname === "/v1/configs") {
+      const cs = getCloudSession(req);
+      if (!cs) return sendJson(res, 401, { ok: false, code: "UNAUTHORIZED", message: "Сессия недействительна или истекла" });
+      const body = await readJsonBody(req, 2 * 1024 * 1024);
+      const name = String(body.name || "").trim().slice(0, 64);
+      if (!name) return sendJson(res, 400, { ok: false, message: "Укажите название конфига" });
+      if (!body.config || typeof body.config !== "object") {
+        return sendJson(res, 400, { ok: false, message: "Некорректные данные конфига" });
+      }
+      if (!Array.isArray(store.state.cloudConfigs)) store.state.cloudConfigs = [];
+      const now = new Date().toISOString();
+      const existing = store.state.cloudConfigs.find(
+        (c) => c.owner_uid === cs.user.uid && c.name.toLowerCase() === name.toLowerCase()
+      );
+      if (existing) {
+        existing.shared = Boolean(body.shared);
+        existing.config = body.config;
+        existing.nickname = cs.user.username;
+        existing.updated_at = now;
+        store.save();
+        return sendJson(res, 200, { ok: true, id: existing.id, name: existing.name });
+      }
+      const entry = {
+        id: crypto.randomUUID(),
+        name,
+        shared: Boolean(body.shared),
+        owner_uid: cs.user.uid,
+        nickname: cs.user.username,
+        updated_at: now,
+        config: body.config,
+      };
+      store.state.cloudConfigs.unshift(entry);
+      store.save();
+      return sendJson(res, 200, { ok: true, id: entry.id, name: entry.name });
+    }
+
+    const cloudCfgMatch = pathname.match(/^\/v1\/configs\/([^/]+)$/);
+    if (cloudCfgMatch) {
+      const cs = getCloudSession(req);
+      if (!cs) return sendJson(res, 401, { ok: false, code: "UNAUTHORIZED", message: "Сессия недействительна или истекла" });
+      if (!Array.isArray(store.state.cloudConfigs)) store.state.cloudConfigs = [];
+      const idx = store.state.cloudConfigs.findIndex((c) => c.id === cloudCfgMatch[1]);
+      if (idx === -1) return sendJson(res, 404, { ok: false, message: "Конфиг не найден" });
+      const cfg = store.state.cloudConfigs[idx];
+      if (method === "GET") {
+        if (cfg.owner_uid !== cs.user.uid && !cfg.shared) {
+          return sendJson(res, 403, { ok: false, message: "Нет доступа к этому конфигу" });
+        }
+        return sendJson(res, 200, { ok: true, ...cfg });
+      }
+      if (method === "DELETE") {
+        if (cfg.owner_uid !== cs.user.uid) {
+          return sendJson(res, 403, { ok: false, message: "Удалить можно только свой конфиг" });
+        }
+        store.state.cloudConfigs.splice(idx, 1);
+        store.save();
+        return sendJson(res, 200, { ok: true });
+      }
+    }
+
+    if (method === "GET" && pathname === "/v1/friends") {
+      const cs = getCloudSession(req);
+      if (!cs) return sendJson(res, 401, { ok: false, code: "UNAUTHORIZED", message: "Сессия недействительна или истекла" });
+      if (!Array.isArray(store.state.cloudFriends)) store.state.cloudFriends = [];
+      const items = store.state.cloudFriends.filter((f) => f.owner_uid === cs.user.uid);
+      return sendJson(res, 200, { ok: true, items });
     }
 
     // ───────────────────────── PURCHASE REQUESTS (MANUAL CONFIRM) ─────────────────────────
