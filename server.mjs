@@ -421,6 +421,73 @@ const server = http.createServer(async (req, res) => {
       });
     }
 
+    if (method === "POST" && pathname === "/api/ai/chat") {
+      if (rateLimited(req, "aichat", 30)) {
+        return sendJson(res, 429, { ok: false, message: "Слишком много запросов. Подождите минуту." });
+      }
+      const body = await readJsonBody(req);
+      const msgs = Array.isArray(body.messages) ? body.messages.slice(-8) : [];
+      const lastUser = [...msgs].reverse().find((m) => m && m.role === "user" && typeof m.content === "string")?.content?.trim() || "";
+      if (!lastUser) {
+        return sendJson(res, 400, { ok: false, message: "Пустое сообщение" });
+      }
+
+      const sysPrompt =
+        "Ты Мини-AI клиента Nexson для Minecraft 1.21.11 Fabric. Отвечай кратко и по-русски. " +
+        "Для HUD виджетов давай ```json с полями metric (fps|ping|xyz|time|health), label, color (#hex), side (left|right). " +
+        "Для JS скриптов используй API: events.on('render2d', function(){ render.text('FPS '+client.fps(), 8, 64, 0xffffffff, 7); });";
+
+      const groqKey = (process.env.GROQ_API_KEY || "").trim();
+      const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
+      if (groqKey || openAiKey) {
+        try {
+          const endpoint = groqKey
+            ? "https://api.groq.com/openai/v1/chat/completions"
+            : "https://api.openai.com/v1/chat/completions";
+          const apiKey = groqKey || openAiKey;
+          const model = groqKey ? "llama-3.1-8b-instant" : "gpt-4o-mini";
+          const aiRes = await fetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+            body: JSON.stringify({
+              model,
+              messages: [{ role: "system", content: sysPrompt }, ...msgs.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "").slice(0, 1200) }))],
+              max_tokens: 450,
+              temperature: 0.4,
+            }),
+            signal: AbortSignal.timeout(12000),
+          });
+          if (aiRes.ok) {
+            const aiData = await aiRes.json();
+            const reply = aiData.choices?.[0]?.message?.content?.trim();
+            if (reply) return sendJson(res, 200, { ok: true, text: reply, mode: "cloud-llm" });
+          }
+        } catch {}
+      }
+
+      const q = lastUser.toLowerCase();
+      let reply = "";
+      if (/тариф|цен|подписк|куп|оплат|триал|тест/.test(q)) {
+        const plans = (store.state.settings?.plans || []).map((p) => `${p.title} — ${p.priceRub} ₽`).join(", ");
+        reply = `Доступные тарифы: ${plans}. После регистрации выдаётся 2 часа бесплатного теста. Заявку можно оформить в разделе «Тарифы» или в профиле.`;
+      } else if (/hwid|привяз|устройств|сброс|пк/.test(q)) {
+        reply = "HWID привязывается автоматически при первом входе в лаунчер. Если сменили ПК или комплектующие, сбросить привязку может администратор в админ-панели.";
+      } else if (/лаунчер|войти|вход|ключ|nxn|логин|парол/.test(q)) {
+        reply = "Войти в NexsonLauncher можно тремя способами: 1) кнопкой «Войти через сайт (1 клик)», 2) по логину/почте и паролю, 3) по персональному ключу NXN-XXXX-XXXX-XXXX из профиля на сайте.";
+      } else if (/cloud|облак|конфиг|друг|друзь|party|групп/.test(q)) {
+        reply = "Облачные конфиги синхронизируются между сайтом, лаунчером и клиентом по одному UID. В игре доступны команды /nexsoncloud friends, requests, party и config.";
+      } else if (/neura|неур|ротац|киллаур|aura/.test(q)) {
+        reply = "Neura — персональная нейросеть (Residual GRU), которая учится на ваших поворотах и действиях в бою. Настройки и обучение открываются в ClickGUI → Neura Studio.";
+      } else if (/скрипт|script|js|api|render2d/.test(q)) {
+        reply = "Скрипты кладутся в папку scripts (точка входа main.js).\n\nПример HUD-скрипта:\n```js\nevents.on('render2d', function() {\n  render.text('FPS: ' + client.fps(), 8, 64, 0xffffffff, 7);\n});\n```";
+      } else if (/бета|beta|обновлен/.test(q)) {
+        reply = "В лаунчере есть каналы Stable и Beta. Актуальная версия клиента: " + (store.state.releases.client_stable?.version || store.state.releases.client_beta?.version || "1.21.11") + ". Историю релизов можно посмотреть во вкладке «Обновления».";
+      } else {
+        reply = "Я помогу с Nexson Client (1.21.11 Fabric): напишите, например, «Зелёный FPS справа» для создания HUD-виджета, или спросите про тарифы, вход по ключу NXN, HWID, Neura, Cloud или JS-скрипты.";
+      }
+      return sendJson(res, 200, { ok: true, text: reply, mode: "instant" });
+    }
+
     const avatarMatch = pathname.match(/^\/api\/avatar\/(\d+)$/);
     if (method === "GET" && avatarMatch) {
       const uid = Number(avatarMatch[1]);
