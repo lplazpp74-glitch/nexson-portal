@@ -1,0 +1,1417 @@
+import { mountHeroCrystal } from "/fx3d.js";
+
+const state = {
+  summary: null,
+  me: null,
+  adminData: null,
+  adminTab: "releases", // Opens right on clear release publishing or whatever user picks
+  route: window.location.pathname || "/",
+};
+
+let cleanupCrystal = null;
+
+const root = document.getElementById("appRoot");
+const headerAuth = document.getElementById("headerAuthArea");
+const navAdmin = document.getElementById("navAdmin");
+const modalBackdrop = document.getElementById("modalBackdrop");
+
+function esc(str) {
+  return String(str ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function fmtDate(iso) {
+  if (!iso) return "—";
+  try {
+    return new Intl.DateTimeFormat("ru-RU", {
+      timeZone: "UTC",
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+    }).format(new Date(iso));
+  } catch {
+    return iso;
+  }
+}
+
+function fmtDateTime(iso) {
+  if (!iso) return "—";
+  try {
+    return (
+      new Intl.DateTimeFormat("ru-RU", {
+        timeZone: "UTC",
+        day: "2-digit",
+        month: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+      }).format(new Date(iso)) + " UTC"
+    );
+  } catch {
+    return iso;
+  }
+}
+
+function fmtMb(bytes) {
+  if (!bytes || bytes <= 0) return "—";
+  return (bytes / 1048576).toFixed(1) + " МБ";
+}
+
+function fmtRemaining(access) {
+  if (!access || !access.active) return "Не активна";
+  if (access.lifetime) return "Навсегда";
+  const ms = Math.max(0, Date.parse(access.expiresAt) - Date.now());
+  if (ms <= 0) return "Истекла";
+  const totalMin = Math.floor(ms / 60000);
+  const days = Math.floor(totalMin / 1440);
+  const hours = Math.floor((totalMin % 1440) / 60);
+  const mins = totalMin % 60;
+  return days > 0 ? `${days} дн. ${hours} ч. ${mins} мин.` : `${hours} ч. ${mins} мин.`;
+}
+
+function toast(msg, type = "ok") {
+  const stack = document.getElementById("toastStack");
+  const el = document.createElement("div");
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  stack.appendChild(el);
+  setTimeout(() => el.remove(), 3400);
+}
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    credentials: "include",
+    headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.message || `Ошибка ${res.status}`);
+  return data;
+}
+
+function navigate(path, opts = {}) {
+  if (opts.adminTab) state.adminTab = opts.adminTab;
+  if (window.location.pathname + window.location.search !== path) {
+    history.pushState({}, "", path);
+  }
+  state.route = window.location.pathname;
+  render();
+  window.scrollTo({ top: 0, behavior: "auto" });
+}
+
+function renderHeader() {
+  document.querySelectorAll("#mainNav a").forEach((a) => {
+    const r = a.dataset.route;
+    a.classList.toggle("active", r === "/" ? state.route === "/" : state.route.startsWith(r));
+  });
+
+  const me = state.me;
+  navAdmin.classList.toggle("hidden", !(me && (me.isAdmin || me.user?.role === "owner")));
+
+  if (me && me.authenticated && me.user) {
+    const u = me.user;
+    const initial = (u.username || "N")[0].toUpperCase();
+    const avatarHtml = u.avatarUrl ? `<img src="${esc(u.avatarUrl)}" alt="" />` : esc(initial);
+    headerAuth.innerHTML = `
+      <a href="/profile" data-link class="btn btn-sm" style="padding:5px 12px 5px 6px">
+        <span class="avatar-sm">${avatarHtml}</span>
+        <span>${esc(u.username)}</span>
+      </a>
+    `;
+  } else {
+    headerAuth.innerHTML = `
+      <a href="/login" data-link class="btn btn-sm">Войти</a>
+      <a href="/register" data-link class="btn btn-primary btn-sm">Регистрация</a>
+    `;
+  }
+}
+
+async function refreshCore() {
+  const [summary, me] = await Promise.all([
+    api("/api/public/summary").catch(() => null),
+    api("/api/web/me").catch(() => ({ authenticated: false, isAdmin: false, user: null })),
+  ]);
+  state.summary = summary;
+  state.me = me;
+  renderHeader();
+}
+
+// ───────────────────────── HOME PAGE ─────────────────────────
+function renderHome() {
+  const s = state.summary || {
+    clientVersion: "3.8.0",
+    launcherVersion: "2.0.0",
+    minecraftVersion: "1.21.11 Fabric",
+    settings: { betaPriceRub: 150, plans: [] },
+    changelog: [],
+  };
+  const user = state.me?.user;
+  const canDownload = Boolean(user && user.access?.active);
+  const betaPrice = s.settings?.betaPriceRub || 0;
+
+  return `
+    <div class="page-view">
+      <section class="hero">
+        <div>
+          <span class="pill">
+            <span class="live-dot"></span>
+            Версия ${esc(s.clientVersion)} · Minecraft ${esc(s.minecraftVersion)}
+          </span>
+          <h1 class="title-chrome">Nexson Client.<br/>Быстрый, плавный, твой.</h1>
+          <p class="hero-sub">
+            Клиент для Minecraft 1.21.11 на Fabric: обучаемая нейроротация под твою мышь,
+            чистый тёмный интерфейс без визуального мусора и оптимизация под любой ПК.
+          </p>
+          <div class="row" style="gap:10px">
+            ${
+              canDownload
+                ? `<a href="/download/launcher.exe" class="btn btn-primary">Скачать лаунчер (.exe)</a>`
+                : `<a href="${user ? "/profile" : "/register"}" data-link class="btn btn-primary">${user ? "Личный кабинет" : "Попробовать 2 часа бесплатно"}</a>`
+            }
+            <a href="#pricing" class="btn">Тарифы</a>
+            ${user?.role === "owner" ? `<a href="/admin" data-link class="btn btn-ok">Выложить обновление</a>` : ""}
+          </div>
+        </div>
+
+        <div class="crystal-box">
+          <canvas id="heroCrystalCanvas" class="crystal-canvas"></canvas>
+          <span class="crystal-hint">Можно крутить мышкой</span>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <div>
+            <h2 class="title-chrome">Что даёт Nexson</h2>
+            <p>Главные фишки клиента простым языком</p>
+          </div>
+        </div>
+        <div class="grid-4">
+          <div class="card card-hover">
+            <div class="icon-box">AI</div>
+            <strong style="font-size:15px">Личная Neura AI</strong>
+            <p class="small muted" style="margin:8px 0 0;line-height:1.55">
+              Учится прямо на твоих движениях мыши в PvP: плавные повороты и естественное наведение по разным частям тела.
+            </p>
+          </div>
+          <div class="card card-hover">
+            <div class="icon-box">UI</div>
+            <strong style="font-size:15px">Новый тёмный GUI</strong>
+            <p class="small muted" style="margin:8px 0 0;line-height:1.55">
+              Удобные Bento-карточки, отдельная панель настроек справа, поиск на русском и красивые 3D-визуалы TargetESP.
+            </p>
+          </div>
+          <div class="card card-hover">
+            <div class="icon-box">FPS</div>
+            <strong style="font-size:15px">Оптимизация ПК</strong>
+            <p class="small muted" style="margin:8px 0 0;line-height:1.55">
+              5 готовых режимов от «Ультра слабого» до «Ультра+» прямо в главном меню — стабильный FPS без фризов.
+            </p>
+          </div>
+          <div class="card card-hover">
+            <div class="icon-box">ID</div>
+            <strong style="font-size:15px">Один аккаунт</strong>
+            <p class="small muted" style="margin:8px 0 0;line-height:1.55">
+              Подписка привязана к аккаунту. Вход в лаунчер по логину и паролю или в один клик через сайт.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <div>
+            <h2 class="title-chrome">Как начать за 1 минуту</h2>
+            <p>Никаких сложных установок вручную — всё делает лаунчер</p>
+          </div>
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="step-num">ШАГ 01</div>
+            <strong>Создай аккаунт</strong>
+            <p class="small muted" style="margin:6px 0 0;line-height:1.55">
+              После регистрации тебе сразу даётся 2 часа бесплатного теста, чтобы проверить клиент.
+            </p>
+          </div>
+          <div class="card">
+            <div class="step-num">ШАГ 02</div>
+            <strong>Скачай лаунчер</strong>
+            <p class="small muted" style="margin:6px 0 0;line-height:1.55">
+              Открой профиль и скачай <span class="mono">NexonLauncher.exe</span>. Он сам скачает клиент и Fabric 1.21.11.
+            </p>
+          </div>
+          <div class="card">
+            <div class="step-num">ШАГ 03</div>
+            <strong>Войди и играй</strong>
+            <p class="small muted" style="margin:6px 0 0;line-height:1.55">
+              Авторизуйся в лаунчере по логину/паролю или кнопкой через сайт — обновления прилетают сами.
+            </p>
+          </div>
+        </div>
+      </section>
+
+      <section class="section" id="pricing">
+        <div class="section-head">
+          <div>
+            <h2 class="title-chrome">Тарифы подписки</h2>
+            <p>Подписка начисляется прямо на аккаунт</p>
+          </div>
+          ${betaPrice > 0 ? `<span class="pill">Доступ Beta: +${betaPrice} ₽</span>` : `<span class="pill">Beta временно закрыта</span>`}
+        </div>
+        <div class="grid-3">
+          ${(s.settings?.plans || [])
+            .map(
+              (p) => `
+            <div class="card card-hover price-card ${p.lifetime ? "card-featured" : ""}">
+              <div class="between">
+                <strong>${esc(p.title)}</strong>
+                <span class="pill">${p.lifetime ? "Навсегда" : p.days + " дн."}</span>
+              </div>
+              <div class="price-val">${p.priceRub} ₽</div>
+              <p class="small muted" style="margin:0;flex:1;line-height:1.55">
+                Доступ к клиенту 1.21.11 Fabric, автообновлениям через лаунчер и личному профилю.
+              </p>
+              <button class="btn ${p.lifetime ? "btn-primary" : ""}" data-buy-plan="${esc(p.id)}">Оформить заявку</button>
+            </div>`
+            )
+            .join("")}
+        </div>
+        <div class="card" style="margin-top:14px">
+          <div class="between">
+            <div>
+              <strong>Доступ к Beta-обновлениям</strong>
+              <p class="small muted" style="margin:4px 0 0">Тестовые сборки выходят раньше и чаще, возможны ошибки. Можно добавить к текущей подписке.</p>
+            </div>
+            <button class="btn btn-sm" id="buyBetaOnlyBtn" ${betaPrice > 0 ? "" : "disabled"}>
+              ${betaPrice > 0 ? `Добавить Beta · ${betaPrice} ₽` : "Цена не задана"}
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section class="section">
+        <div class="section-head">
+          <div>
+            <h2 class="title-chrome">Последние обновления</h2>
+            <p>Актуальные изменения клиента и лаунчера</p>
+          </div>
+          <a href="/changelog" data-link class="btn btn-sm">Вся история →</a>
+        </div>
+        <div class="grid-2">
+          ${(s.changelog || []).slice(0, 4).map(renderChangelogCard).join("")}
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function renderChangelogCard(entry) {
+  return `
+    <article class="card">
+      <div class="between" style="margin-bottom:10px">
+        <div class="row" style="gap:8px">
+          <span class="pill">${entry.kind === "client" ? "Клиент" : "Лаунчер"}</span>
+          <strong class="mono">v${esc(entry.version)}</strong>
+          ${entry.beta ? `<span class="pill pill-warn">Beta</span>` : ""}
+        </div>
+        <span class="small muted">${fmtDate(entry.date)}</span>
+      </div>
+      ${entry.beta ? `<div class="small" style="color:var(--warn);margin-bottom:8px">Это бета-тестирование. Возможны ошибки.</div>` : ""}
+      <ul style="margin:0;padding-left:18px;color:var(--muted);font-size:13px;line-height:1.6">
+        ${(entry.changes || []).map((c) => `<li>${esc(c)}</li>`).join("")}
+      </ul>
+    </article>
+  `;
+}
+
+function renderChangelogPage() {
+  const list = state.summary?.changelog || [];
+  const clientList = list.filter((e) => e.kind === "client");
+  const launcherList = list.filter((e) => e.kind === "launcher");
+  return `
+    <div class="page-view">
+      <div class="section-head">
+        <div>
+          <h2 class="title-chrome">История обновлений</h2>
+          <p>Все опубликованные релизы клиента и лаунчера</p>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <h3 class="small muted" style="margin:0">Minecraft-клиент</h3>
+          ${clientList.length ? clientList.map(renderChangelogCard).join("") : `<div class="card muted small">Пока нет записей</div>`}
+        </div>
+        <div style="display:flex;flex-direction:column;gap:14px">
+          <h3 class="small muted" style="margin:0">Лаунчер</h3>
+          ${launcherList.length ? launcherList.map(renderChangelogCard).join("") : `<div class="card muted small">Пока нет записей</div>`}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderLoginPage() {
+  return `
+    <div class="page-view" style="max-width:420px;margin:36px auto">
+      <div class="card">
+        <h2 class="title-chrome" style="margin:0 0 6px;font-size:26px">Вход в аккаунт</h2>
+        <p class="small muted" style="margin:0 0 18px">Один логин для сайта и лаунчера.</p>
+        <form id="loginForm">
+          <div class="field"><label>Логин или Email</label><input class="input" name="login" required autocomplete="username" placeholder="lplazpp74" /></div>
+          <div class="field"><label>Пароль</label><input class="input" type="password" name="password" required autocomplete="current-password" /></div>
+          <button class="btn btn-primary" style="width:100%" type="submit">Войти</button>
+        </form>
+        <div class="small muted" style="margin-top:14px;text-align:center">
+          Нет аккаунта? <a href="/register" data-link style="color:#ffffff">Регистрация (2 ч бесплатно)</a>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderRegisterPage() {
+  return `
+    <div class="page-view" style="max-width:420px;margin:36px auto">
+      <div class="card">
+        <span class="pill pill-ok" style="margin-bottom:10px">2 часа бесплатно</span>
+        <h2 class="title-chrome" style="margin:0 0 6px;font-size:26px">Регистрация</h2>
+        <p class="small muted" style="margin:0 0 18px">Сразу откроется пробный период на 2 часа.</p>
+        <form id="registerForm">
+          <div class="field"><label>Логин (ник)</label><input class="input" name="username" required pattern="[A-Za-z0-9_]{3,20}" placeholder="PlayerName" /></div>
+          <div class="field"><label>Email</label><input class="input" type="email" name="email" required placeholder="you@example.com" /></div>
+          <div class="field"><label>Пароль (от 6 символов)</label><input class="input" type="password" name="password" required minlength="6" /></div>
+          <button class="btn btn-primary" style="width:100%" type="submit">Создать аккаунт</button>
+        </form>
+        <div class="small muted" style="margin-top:14px;text-align:center">
+          Уже есть аккаунт? <a href="/login" data-link style="color:#ffffff">Войти</a>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderLauncherAuthPage() {
+  const params = new URLSearchParams(window.location.search);
+  const code = (params.get("code") || "").toUpperCase();
+  const user = state.me?.user;
+  return `
+    <div class="page-view" style="max-width:440px;margin:40px auto">
+      <div class="card" style="text-align:center">
+        <span class="pill">Авто-вход лаунчера</span>
+        <h2 class="title-chrome" style="margin:12px 0 8px;font-size:26px">Подтверждение входа</h2>
+        <p class="small muted" style="margin:0 0 16px">Нажмите кнопку ниже — лаунчер войдёт в ваш аккаунт автоматически.</p>
+        <div class="card-inner mono" style="font-size:22px;letter-spacing:0.15em;margin-bottom:18px">${esc(code || "НЕТ КОДА")}</div>
+        ${
+          !user
+            ? `<a href="/login" data-link class="btn btn-primary" style="width:100%">Сначала войдите на сайт</a>`
+            : `<p class="small" style="margin:0 0 16px">Аккаунт: <strong>${esc(user.username)}</strong> (UID ${user.uid})</p>
+               <button class="btn btn-primary" style="width:100%" id="approveLauncherBtn" data-code="${esc(code)}" ${code ? "" : "disabled"}>Разрешить вход в лаунчер</button>`
+        }
+      </div>
+    </div>
+  `;
+}
+
+function renderProfilePage() {
+  const me = state.me;
+  if (!me?.authenticated || !me.user) return renderLoginPage();
+  const u = me.user;
+  const acc = u.access;
+  const initial = (u.username || "N")[0].toUpperCase();
+  const purchases = me.purchases || [];
+
+  return `
+    <div class="page-view" style="display:flex;flex-direction:column;gap:16px">
+      <div class="card between">
+        <div class="row" style="gap:16px">
+          <div class="avatar-wrap">
+            <div class="avatar-circle">${u.avatarUrl ? `<img src="${esc(u.avatarUrl)}" alt="" />` : esc(initial)}</div>
+            <span class="avatar-status" style="background:${acc.active ? "var(--ok)" : "var(--dim)"}"></span>
+          </div>
+          <div>
+            <div class="row" style="gap:8px">
+              <h2 style="margin:0;font-size:22px">${esc(u.username)}</h2>
+              <span class="pill mono">UID ${u.uid}</span>
+              ${u.role === "owner" ? `<span class="pill pill-ok">Владелец</span>` : u.role === "support" ? `<span class="pill">Поддержка</span>` : ""}
+            </div>
+            <div class="small muted" style="margin-top:4px">${esc(u.email)}</div>
+          </div>
+        </div>
+        <div class="row">
+          <button class="btn btn-sm" id="openAvatarModalBtn">Сменить фото</button>
+          <button class="btn btn-sm btn-danger" id="logoutBtn">Выйти</button>
+        </div>
+      </div>
+
+      ${
+        u.role === "owner"
+          ? `<div class="card card-featured between">
+               <div>
+                 <strong>Быстрые действия владельца</strong>
+                 <div class="small muted">Публикация патчей (~9 МБ), лаунчера (.exe) и тяжёлого архива (300 МБ)</div>
+               </div>
+               <div class="row">
+                 <button class="btn btn-primary btn-sm" data-go-admin="releases">Выложить патч / лаунчер</button>
+                 <button class="btn btn-ok btn-sm" data-go-admin="heavy">Залить 300 МБ архив</button>
+                 <button class="btn btn-sm" data-go-admin="users">Пользователи</button>
+               </div>
+             </div>`
+          : ""
+      }
+
+      <div class="grid-2">
+        <div class="card">
+          <div class="between" style="margin-bottom:14px">
+            <h3 style="margin:0;font-size:16px">Подписка аккаунта</h3>
+            <span class="pill ${acc.active ? "pill-ok" : "pill-err"}">${acc.active ? "Активна" : "Не активна"}</span>
+          </div>
+          <div class="grid-2" style="gap:10px;margin-bottom:16px">
+            <div class="card-inner"><div class="small muted">Тариф</div><strong>${esc(acc.planLabel)}</strong></div>
+            <div class="card-inner"><div class="small muted">Осталось</div><strong id="liveSubTimer">${esc(fmtRemaining(acc))}</strong></div>
+            <div class="card-inner"><div class="small muted">Beta-доступ</div><strong style="color:${acc.beta ? "var(--ok)" : "var(--muted)"}">${acc.beta ? "Включён" : "Нет"}</strong></div>
+            <div class="card-inner"><div class="small muted">ПК (HWID)</div><strong class="mono small">${u.hwidBound ? esc(u.hwidMasked) : "Привяжется при входе"}</strong></div>
+          </div>
+          <div class="row">
+            ${
+              acc.active
+                ? `<a href="/download/launcher.exe" class="btn btn-primary">Скачать лаунчер (.exe)</a>`
+                : `<a href="/#pricing" data-link class="btn btn-primary">Оформить подписку</a>`
+            }
+            <a href="/support" data-link class="btn">Поддержка</a>
+          </div>
+          <p class="small muted" style="margin:10px 0 0">Клиент обновляется автоматически внутри лаунчера после входа.</p>
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 6px;font-size:16px">Активировать ключ</h3>
+          <p class="small muted" style="margin:0 0 14px">Ключ <span class="mono">NXN-XXXX-XXXX-XXXX</span> продлевает подписку прямо на вашем аккаунте.</p>
+          <form id="redeemKeyForm" class="row" style="align-items:stretch">
+            <input class="input mono" name="key" placeholder="NXN-XXXX-XXXX-XXXX" required style="flex:1;text-transform:uppercase" />
+            <button class="btn btn-primary btn-sm" type="submit">Активировать</button>
+          </form>
+
+          <h4 style="margin:18px 0 8px;font-size:13.5px;color:var(--muted)">Мои заявки</h4>
+          ${
+            purchases.length
+              ? purchases
+                  .slice(0, 4)
+                  .map(
+                    (p) => `
+                  <div class="card-inner between" style="margin-bottom:8px">
+                    <div><strong class="small">${esc(p.label)} · ${p.amountRub} ₽</strong><div class="small muted">#${esc(p.id)}</div></div>
+                    <span class="pill ${p.status === "approved" ? "pill-ok" : p.status === "rejected" ? "pill-err" : "pill-warn"}">
+                      ${p.status === "approved" ? "Подтверждена" : p.status === "rejected" ? "Отклонена" : "На проверке"}
+                    </span>
+                  </div>`
+                  )
+                  .join("")
+              : `<div class="small muted">Заявок пока нет.</div>`
+          }
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+async function renderSupportPage() {
+  if (!state.me?.authenticated && !state.me?.isAdmin) {
+    return `<div class="page-view card" style="max-width:440px;margin:40px auto;text-align:center">
+      <h2 class="title-chrome" style="margin:0 0 8px">Поддержка</h2>
+      <p class="muted small" style="margin:0 0 16px">Войдите в аккаунт, чтобы написать в поддержку.</p>
+      <a href="/login" data-link class="btn btn-primary">Войти</a>
+    </div>`;
+  }
+  const data = await api("/api/tickets").catch(() => ({ tickets: [], canModerate: false }));
+  const tickets = data.tickets || [];
+
+  return `
+    <div class="page-view" style="display:flex;flex-direction:column;gap:16px">
+      <div>
+        <h2 class="title-chrome" style="margin:0">Поддержка</h2>
+        <p class="small muted" style="margin:4px 0 0">${data.canModerate ? "Вы видите все обращения пользователей" : "Ваши обращения"}</p>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 12px;font-size:15px">Новое обращение</h3>
+        <form id="newTicketForm">
+          <div class="field"><label>Тема</label><input class="input" name="subject" required placeholder="Например: Сброс HWID или помощь с лаунчером" /></div>
+          <div class="field"><label>Описание</label><textarea class="textarea" name="text" required></textarea></div>
+          <button class="btn btn-primary btn-sm" type="submit">Отправить</button>
+        </form>
+      </div>
+      ${tickets
+        .map(
+          (t) => `
+        <div class="card">
+          <div class="between" style="margin-bottom:10px">
+            <div><strong>#${esc(t.id)} · ${esc(t.subject)}</strong> <span class="small muted">UID ${t.uid} (${esc(t.username)})</span></div>
+            <div class="row" style="gap:8px">
+              <span class="pill ${t.status === "open" ? "pill-ok" : ""}">${t.status === "open" ? "Открыт" : "Закрыт"}</span>
+              <button class="btn btn-sm" data-toggle-ticket="${esc(t.id)}" data-reopen="${t.status === "open" ? "0" : "1"}">${t.status === "open" ? "Закрыть" : "Открыть"}</button>
+            </div>
+          </div>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
+            ${(t.messages || [])
+              .map(
+                (m) => `
+              <div class="card-inner">
+                <div class="between small" style="margin-bottom:4px">
+                  <strong>${esc(m.authorName)} ${m.authorRole === "owner" ? "· Владелец" : m.authorRole === "support" ? "· Поддержка" : ""}</strong>
+                  <span class="muted">${fmtDateTime(m.at)}</span>
+                </div>
+                <div class="small" style="white-space:pre-wrap">${esc(m.text)}</div>
+              </div>`
+              )
+              .join("")}
+          </div>
+          <form class="row ticket-reply-form" data-ticket-id="${esc(t.id)}">
+            <input class="input" name="text" required placeholder="Написать ответ..." style="flex:1" />
+            <button class="btn btn-sm" type="submit">Ответить</button>
+          </form>
+        </div>`
+        )
+        .join("")}
+    </div>
+  `;
+}
+
+// ───────────────────────── ADMIN PANEL (CLEAR & SEPARATED 300MB TAB) ─────────────────────────
+async function renderAdminPage() {
+  let overview = null;
+  try {
+    overview = await api("/api/admin/overview");
+    state.adminData = overview;
+  } catch {
+    return `
+      <div class="page-view" style="max-width:420px;margin:40px auto">
+        <div class="card">
+          <span class="pill" style="margin-bottom:10px">ДОСТУП ПО КЛЮЧУ</span>
+          <h2 class="title-chrome" style="margin:0 0 6px">Вход в админ-панель</h2>
+          <p class="small muted" style="margin:0 0 16px">Вход в панель управления защищён и доступен только по секретному админ-ключу.</p>
+          <form id="adminLoginForm">
+            <div class="field"><label>Админ-ключ</label><input class="input mono" type="password" name="key" required placeholder="NXN-ADMIN-..." autocomplete="off" /></div>
+            <button class="btn btn-primary" style="width:100%" type="submit">Войти по ключу</button>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
+  const st = overview.stats;
+  const rels = overview.releases || {};
+  const tab = state.adminTab;
+  const baseUrl = overview.publicUrl || window.location.origin;
+
+  let bodyHtml = "";
+
+  if (tab === "releases") {
+    bodyHtml = `
+      <div class="card" style="border-color:rgba(255,255,255,0.16)">
+        <div class="between">
+          <div>
+            <strong>Куда что загружать?</strong>
+            <div class="small muted" style="margin-top:4px">
+              • Сюда загружай обычные патчи кода (<span class="mono">nexon-patch-update.zip</span> ~9 МБ) и сам лаунчер (<span class="mono">NexonLauncher.exe</span> ~14 МБ).<br/>
+              • Для тяжёлых файлов на ~300 МБ (<span class="mono">nexon-client-release.zip</span> / <span class="mono">nexon-resources-1.21.11.jar</span>) открой отдельную вкладку <strong>«Тяжёлый архив (300 МБ)»</strong>!
+            </div>
+          </div>
+          <button class="btn btn-ok btn-sm" data-admin-tab="heavy">Открыть вкладку 300 МБ →</button>
+        </div>
+      </div>
+
+      <div class="grid-4">
+        ${[
+          ["client_stable", "Патч (Обычный)"],
+          ["client_beta", "Патч (Бета)"],
+          ["launcher_stable", "Лаунчер (Обычный)"],
+          ["launcher_beta", "Лаунчер (Бета)"],
+        ]
+          .map(([key, title]) => {
+            const rel = rels[key];
+            return `
+            <div class="card">
+              <div class="between">
+                <div class="small muted">${title}</div>
+                ${rel ? `<button class="btn btn-sm btn-danger" style="padding:3px 9px;font-size:11px" data-del-release="${key}">Снять</button>` : ""}
+              </div>
+              <div style="margin:6px 0;font-size:18px;font-weight:700" class="mono">${rel ? "v" + esc(rel.version) : "Не залит"}</div>
+              <div class="small muted">${rel ? `${fmtMb(rel.size)} · ${fmtDate(rel.publishedAt)}` : "Загрузите ниже"}</div>
+            </div>`;
+          })
+          .join("")}
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin:0 0 6px;font-size:16px">1. Выложить патч клиента (.zip до 120 МБ)</h3>
+          <p class="small muted" style="margin:0 0 14px">Файл <span class="mono">nexon-patch-update.zip</span> (~9 МБ). Сервер сам посчитает SHA-256 и обновит манифест для всех лаунчеров.</p>
+          <form id="patchUploadForm">
+            <div class="grid-2" style="gap:10px">
+              <div class="field">
+                <label>Канал</label>
+                <select class="select" name="slot">
+                  <option value="client_stable">Обычный (Stable)</option>
+                  <option value="client_beta">Бета (Beta)</option>
+                </select>
+              </div>
+              <div class="field"><label>Версия (напр. 3.8.1)</label><input class="input" name="version" required placeholder="3.8.1" /></div>
+            </div>
+            <div class="field"><label>Что нового (каждое изменение с новой строки)</label><textarea class="textarea" name="changelog" placeholder="Обновили Neura и ClickGUI"></textarea></div>
+            <div class="dropzone" style="margin-bottom:12px">
+              <div class="small" style="margin-bottom:6px">Выберите <span class="mono">.zip</span> патч клиента:</div>
+              <input type="file" name="file" accept=".zip" required />
+            </div>
+            <div class="progress-track hidden" id="patchBarWrap"><div class="progress-fill" id="patchBar"></div></div>
+            <div class="small muted" id="patchStatus" style="margin-bottom:10px"></div>
+            <button class="btn btn-primary" style="width:100%" type="submit">Опубликовать патч клиента</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 6px;font-size:16px">2. Выложить лаунчер (.exe)</h3>
+          <p class="small muted" style="margin:0 0 14px">Файл <span class="mono">NexonLauncher.exe</span> (~14 МБ). Сразу станет доступен по кнопке «Скачать лаунчер» на сайте.</p>
+          <form id="launcherUploadForm">
+            <div class="grid-2" style="gap:10px">
+              <div class="field">
+                <label>Канал</label>
+                <select class="select" name="slot">
+                  <option value="launcher_stable">Обычный (Stable)</option>
+                  <option value="launcher_beta">Бета (Beta)</option>
+                </select>
+              </div>
+              <div class="field"><label>Версия (напр. 2.0.1)</label><input class="input" name="version" required placeholder="2.0.1" /></div>
+            </div>
+            <div class="field"><label>Что нового в лаунчере</label><textarea class="textarea" name="changelog" placeholder="Вход по логину/паролю и через сайт"></textarea></div>
+            <div class="dropzone" style="margin-bottom:12px">
+              <div class="small" style="margin-bottom:6px">Выберите <span class="mono">.exe</span> файл лаунчера:</div>
+              <input type="file" name="file" accept=".exe" required />
+            </div>
+            <div class="progress-track hidden" id="launcherBarWrap"><div class="progress-fill" id="launcherBar"></div></div>
+            <div class="small muted" id="launcherStatus" style="margin-bottom:10px"></div>
+            <button class="btn btn-primary" style="width:100%" type="submit">Опубликовать лаунчер (.exe)</button>
+          </form>
+        </div>
+      </div>
+    `;
+  } else if (tab === "heavy") {
+    const heavy = rels.heavy_resources;
+    bodyHtml = `
+      <div class="card card-featured">
+        <div class="between">
+          <div>
+            <span class="pill pill-ok" style="margin-bottom:8px">ОТДЕЛЬНЫЙ РАЗДЕЛ ДЛЯ 300 МБ+</span>
+            <h3 style="margin:0 0 6px;font-size:20px">Тяжёлый архив ресурсов (300 МБ+)</h3>
+            <p class="small muted" style="margin:0">
+              Сюда загружается <span class="mono">nexon-client-release.zip</span> (~300 МБ) или <span class="mono">nexon-resources-1.21.11.jar</span> (~292 МБ) — модели, ассеты, библиотеки.<br/>
+              Лаунчер скачивает этот файл <strong>один раз</strong>, а мелкие обновления берёт из вкладки «Патчи».
+            </p>
+          </div>
+          <div class="card-inner" style="min-width:220px">
+            <div class="small muted">Сейчас загружено:</div>
+            <strong class="mono" style="font-size:15px">${heavy ? "v" + esc(heavy.version) + " · " + fmtMb(heavy.size) : "Пока не загружено"}</strong>
+            <div class="small muted" style="margin-top:4px">${heavy ? esc(heavy.originalName || "ссылка") : "Загрузите ниже"}</div>
+            ${heavy?.sha256 ? `<div class="small mono muted" style="margin-top:4px">SHA: ${esc(heavy.sha256.slice(0, 14))}…</div>` : ""}
+            ${heavy ? `<button class="btn btn-sm btn-danger" style="margin-top:8px" data-del-release="heavy_resources">Снять архив</button>` : ""}
+          </div>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h3 style="margin:0 0 6px;font-size:16px">Способ 1: Загрузить файл с ПК напрямую (до 700 МБ)</h3>
+          <p class="small muted" style="margin:0 0 14px">
+            Потоковая запись прямо на диск (сервер не тратит оперативку и не вылетает). Подходит для <span class="mono">.zip</span> и <span class="mono">.jar</span> на 300–500 МБ.
+          </p>
+          <form id="heavyUploadForm">
+            <div class="field"><label>Версия ресурсов (напр. 1.21.11-r1)</label><input class="input" name="version" required placeholder="1.21.11-r1" /></div>
+            <div class="field"><label>Заметка (опционально)</label><input class="input" name="note" placeholder="Полные ресурсы, модели и библиотеки" /></div>
+            <div class="dropzone" style="margin-bottom:12px">
+              <div class="small" style="margin-bottom:6px">Выберите тяжёлый <span class="mono">.zip</span> или <span class="mono">.jar</span> (до 700 МБ):</div>
+              <input type="file" name="file" accept=".zip,.jar" required />
+            </div>
+            <div class="progress-track hidden" id="heavyBarWrap"><div class="progress-fill" id="heavyBar"></div></div>
+            <div class="small muted" id="heavyStatus" style="margin-bottom:10px"></div>
+            <button class="btn btn-primary" style="width:100%" type="submit">Загрузить тяжёлый файл (300 МБ+)</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h3 style="margin:0 0 6px;font-size:16px">Способ 2: Прямая ссылка (до 3 ГБ)</h3>
+          <p class="small muted" style="margin:0 0 14px">
+            Для бесплатного облачного хостинга (Render / Koyeb): залей 300 МБ архив бесплатно в <strong>GitHub Releases</strong> (до 2 ГБ) и вставь прямую ссылку сюда.
+          </p>
+          <form id="heavyUrlForm">
+            <input type="hidden" name="slot" value="heavy_resources" />
+            <div class="field"><label>Версия ресурсов</label><input class="input" name="version" required placeholder="1.21.11-r1" /></div>
+            <div class="field"><label>Прямая ссылка на файл (https://...)</label><input class="input" name="externalUrl" required placeholder="https://github.com/.../releases/download/.../nexon-client-release.zip" /></div>
+            <div class="field"><label>SHA-256 (опционально)</label><input class="input mono" name="sha256" placeholder="Хэш файла" /></div>
+            <div class="field"><label>Заметка</label><input class="input" name="changelog" placeholder="GitHub Releases CDN" /></div>
+            <button class="btn" style="width:100%" type="submit">Привязать прямую ссылку</button>
+          </form>
+        </div>
+      </div>
+    `;
+  } else if (tab === "users") {
+    bodyHtml = `
+      <div class="card">
+        <div class="between" style="margin-bottom:14px">
+          <h3 style="margin:0;font-size:16px">Пользователи и подписки</h3>
+          <input class="input" id="adminUserSearch" placeholder="Поиск по нику, email, UID..." style="max-width:250px" />
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>UID / Аккаунт</th><th>Подписка</th><th>Beta</th><th>HWID</th><th>Роль</th><th>Действия</th></tr></thead>
+            <tbody id="adminUsersBody">
+              ${overview.users
+                .map(
+                  (u) => `
+                <tr data-user-search="${esc((u.uid + " " + u.username + " " + u.email).toLowerCase())}">
+                  <td><strong>#${u.uid} ${esc(u.username)}</strong><div class="small muted">${esc(u.email)}</div></td>
+                  <td><span class="pill ${u.access.active ? "pill-ok" : ""}">${esc(u.access.planLabel)}</span><div class="small muted">${esc(fmtRemaining(u.access))}</div></td>
+                  <td>${u.access.beta ? '<span class="pill pill-ok">Да</span>' : '<span class="small muted">Нет</span>'}</td>
+                  <td class="mono small">${u.hwidBound ? esc(u.hwidMasked) : "—"}</td>
+                  <td class="small">${esc(u.role)}</td>
+                  <td>
+                    <div class="row" style="gap:6px">
+                      <button class="btn btn-sm" data-grant-sub="${esc(u.id)}" data-uname="${esc(u.username)}">Подписка</button>
+                      <button class="btn btn-sm" data-reset-pw="${esc(u.id)}" data-uname="${esc(u.username)}">Пароль</button>
+                      ${u.hwidBound ? `<button class="btn btn-sm" data-reset-hwid="${esc(u.id)}">Сброс HWID</button>` : ""}
+                      ${
+                        u.uid !== 1
+                          ? `<button class="btn btn-sm" data-toggle-support="${esc(u.id)}" data-cur-role="${esc(u.role)}">${u.role === "support" ? "Снять саппорт" : "Саппорт"}</button>
+                             <button class="btn btn-sm btn-danger" data-toggle-ban="${esc(u.id)}" data-cur-ban="${u.banned ? "1" : "0"}">${u.banned ? "Разбан" : "Бан"}</button>
+                             <button class="btn btn-sm btn-danger" data-del-user="${esc(u.id)}" data-uname="${esc(u.username)}">Удалить</button>`
+                          : ""
+                      }
+                    </div>
+                  </td>
+                </tr>`
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    `;
+  } else if (tab === "keys") {
+    bodyHtml = `
+      <div class="card">
+        <h3 style="margin:0 0 12px;font-size:15px">Создать ключи пополнения аккаунта</h3>
+        <form id="genKeysForm" class="row">
+          <select class="select" name="plan" style="width:135px"><option value="user">User</option><option value="private" selected>Private</option><option value="admin">Admin Beta</option></select>
+          <select class="select" name="term" style="width:135px"><option value="7">7 дней</option><option value="30" selected>30 дней</option><option value="90">90 дней</option><option value="lifetime">Навсегда</option></select>
+          <input class="input" type="number" name="count" value="1" min="1" max="50" style="width:78px" />
+          <label class="row small"><input type="checkbox" name="beta" /> + Beta</label>
+          <input class="input" name="note" placeholder="Заметка" style="flex:1;min-width:130px" />
+          <button class="btn btn-primary btn-sm" type="submit">Создать</button>
+        </form>
+      </div>
+      <div class="card table-wrap">
+        <table>
+          <thead><tr><th>Ключ</th><th>Тариф</th><th>Статус</th><th>Заметка</th><th></th></tr></thead>
+          <tbody>
+            ${overview.keys
+              .map(
+                (k) => `
+              <tr>
+                <td class="mono">${esc(k.code)}</td>
+                <td>${esc(k.plan)} · ${k.lifetime ? "Навсегда" : k.days + " дн."}${k.beta ? " + Beta" : ""}</td>
+                <td>${k.usedByUid ? `<span class="pill">UID ${k.usedByUid}</span>` : `<span class="pill pill-ok">Свободен</span>`}</td>
+                <td class="small muted">${esc(k.note || "—")}</td>
+                <td><button class="btn btn-sm btn-danger" data-del-key="${esc(k.code)}">Удалить</button></td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  } else if (tab === "purchases") {
+    bodyHtml = `
+      <div class="card">
+        <form id="betaPriceForm" class="row" style="margin-bottom:14px">
+          <strong class="small">Цена Beta (₽, 0 = выкл):</strong>
+          <input class="input" type="number" name="betaPriceRub" value="${overview.settings.betaPriceRub || 0}" style="width:120px" />
+          <button class="btn btn-primary btn-sm" type="submit">Сохранить</button>
+        </form>
+        <form id="plansPriceForm" class="row">
+          <strong class="small">Тарифы (₽):</strong>
+          ${(overview.settings.plans || []).map((p) => `<label class="row small">${esc(p.title)} <input class="input" type="number" name="plan_${esc(p.id)}" value="${p.priceRub}" style="width:90px" /></label>`).join("")}
+          <button class="btn btn-sm" type="submit">Обновить цены</button>
+        </form>
+      </div>
+      <div class="card table-wrap">
+        <table>
+          <thead><tr><th>#</th><th>Игрок</th><th>Заявка</th><th>Контакт</th><th>Статус</th><th></th></tr></thead>
+          <tbody>
+            ${overview.purchases
+              .map(
+                (p) => `
+              <tr>
+                <td class="mono">${esc(p.id)}</td>
+                <td>UID ${p.uid} (${esc(p.username)})</td>
+                <td><strong>${esc(p.label)}</strong> · ${p.amountRub} ₽</td>
+                <td class="small muted">${esc(p.contact || "—")}</td>
+                <td><span class="pill ${p.status === "approved" ? "pill-ok" : p.status === "rejected" ? "pill-err" : "pill-warn"}">${esc(p.status)}</span></td>
+                <td>${
+                  p.status === "pending"
+                    ? `<div class="row" style="gap:6px">
+                         <button class="btn btn-primary btn-sm" data-resolve-purchase="${esc(p.id)}" data-approve="1">Подтвердить</button>
+                         <button class="btn btn-sm btn-danger" data-resolve-purchase="${esc(p.id)}" data-approve="0">Отклонить</button>
+                       </div>`
+                    : "—"
+                }</td>
+              </tr>`
+              )
+              .join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  } else if (tab === "overview") {
+    bodyHtml = `
+      <div class="grid-4">
+        <div class="card"><div class="small muted">Пользователей</div><strong style="font-size:26px">${st.totalUsers}</strong></div>
+        <div class="card"><div class="small muted">Активных подписок</div><strong style="font-size:26px;color:var(--ok)">${st.activeSubscriptions}</strong></div>
+        <div class="card"><div class="small muted">Привязано HWID</div><strong style="font-size:26px">${st.boundHwids}</strong></div>
+        <div class="card"><div class="small muted">Заявок</div><strong style="font-size:26px;color:var(--warn)">${st.pendingPurchases}</strong></div>
+      </div>
+      <div class="card between">
+        <div><strong>Бэкап базы данных</strong><div class="small muted">Скачать полную копию базы в JSON или восстановить из файла</div></div>
+        <div class="row">
+          <a href="/api/admin/backup" class="btn btn-primary btn-sm">Скачать JSON</a>
+          <label class="btn btn-sm" style="cursor:pointer">Восстановить JSON <input type="file" id="restoreBackupInput" accept=".json" class="hidden" /></label>
+        </div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 10px;font-size:15px">Адреса API для Python-лаунчера</h3>
+        <div class="card-inner mono small" style="line-height:1.8">
+          API_BASE_URL = "${esc(baseUrl)}"<br/>
+          POST /api/launcher/login · POST /api/launcher/device/start · POST /api/launcher/device/poll<br/>
+          POST /api/auth/verify · GET /api/manifest · GET /download/latest.zip · GET /download/resources.zip · GET /download/launcher.exe
+        </div>
+      </div>
+      <div class="card table-wrap">
+        <h3 style="margin:0 0 10px;font-size:15px">Последние события</h3>
+        <table>
+          <thead><tr><th>Время</th><th>Тип</th><th>Событие</th></tr></thead>
+          <tbody>
+            ${overview.events.slice(0, 25).map((e) => `<tr><td class="small muted mono">${fmtDateTime(e.at)}</td><td><span class="pill">${esc(e.type)}</span></td><td class="small">${esc(e.message)}</td></tr>`).join("")}
+          </tbody>
+        </table>
+      </div>
+    `;
+  }
+
+  return `
+    <div class="page-view" style="display:flex;flex-direction:column;gap:16px">
+      <div class="between">
+        <div>
+          <h2 class="title-chrome" style="margin:0">Админ-панель</h2>
+          <p class="small muted" style="margin:4px 0 0">Выкладка обновлений, 300 МБ архив, пользователи и ключи</p>
+        </div>
+        <div class="tabs">
+          ${[
+            ["releases", "Патчи и лаунчер"],
+            ["heavy", "Тяжёлый архив (300 МБ)"],
+            ["users", "Пользователи"],
+            ["keys", "Ключи"],
+            ["purchases", `Заявки${st.pendingPurchases ? ` (${st.pendingPurchases})` : ""}`],
+            ["overview", "Статистика и API"],
+          ]
+            .map(([k, l]) => `<button class="tab-btn ${tab === k ? "active" : ""}" data-admin-tab="${k}">${l}</button>`)
+            .join("")}
+        </div>
+      </div>
+      ${bodyHtml}
+    </div>
+  `;
+}
+
+// ───────────────────────── MODALS ─────────────────────────
+function openModal(html) {
+  modalBackdrop.innerHTML = `<div class="modal-card">${html}</div>`;
+  modalBackdrop.classList.remove("hidden");
+}
+function closeModal() {
+  modalBackdrop.classList.add("hidden");
+  modalBackdrop.innerHTML = "";
+}
+
+function openPurchaseModal(planId, betaOnly = false) {
+  if (!state.me?.authenticated) {
+    toast("Сначала войдите в аккаунт", "err");
+    navigate("/login");
+    return;
+  }
+  const s = state.summary?.settings || { betaPriceRub: 0, plans: [] };
+  const plan = s.plans.find((p) => p.id === planId);
+  const betaPrice = s.betaPriceRub || 0;
+  openModal(`
+    <h3 style="margin:0 0 8px">${betaOnly ? "Заявка на Beta" : "Заявка: " + esc(plan?.title || "")}</h3>
+    <p class="small muted" style="margin:0 0 14px">После подтверждения владельцем подписка начислится прямо на ваш аккаунт.</p>
+    <form id="purchaseSubmitForm">
+      <input type="hidden" name="planId" value="${esc(planId || "")}" />
+      <input type="hidden" name="betaOnly" value="${betaOnly ? "1" : ""}" />
+      ${!betaOnly && betaPrice > 0 ? `<label class="row small" style="margin-bottom:14px"><input type="checkbox" name="includeBeta" /> Добавить Beta (+${betaPrice} ₽)</label>` : ""}
+      <div class="field"><label>Ваш Telegram / Discord</label><input class="input" name="contact" required placeholder="@username" /></div>
+      <div class="row" style="justify-content:flex-end">
+        <button type="button" class="btn btn-sm" id="closeModalBtn">Отмена</button>
+        <button type="submit" class="btn btn-primary btn-sm">Отправить</button>
+      </div>
+    </form>
+  `);
+}
+
+function openGrantSubModal(userId, username) {
+  openModal(`
+    <h3 style="margin:0 0 12px">Подписка для ${esc(username)}</h3>
+    <form id="grantSubForm" data-user-id="${esc(userId)}">
+      <div class="field"><label>Тариф</label><select class="select" name="plan"><option value="user">User</option><option value="private" selected>Private</option><option value="admin">Admin Beta</option></select></div>
+      <div class="field"><label>Дней (или 0)</label><input class="input" type="number" name="days" value="30" min="0" /></div>
+      <div class="field"><label>Часов (опционально)</label><input class="input" type="number" name="hours" value="0" min="0" /></div>
+      <label class="row small" style="margin-bottom:10px"><input type="checkbox" name="lifetime" /> Навсегда (Lifetime)</label>
+      <label class="row small" style="margin-bottom:14px"><input type="checkbox" name="beta" /> Включить Beta</label>
+      <div class="between">
+        <button type="button" class="btn btn-sm btn-danger" id="revokeSubBtn" data-user-id="${esc(userId)}">Отозвать</button>
+        <div class="row">
+          <button type="button" class="btn btn-sm" id="closeModalBtn">Отмена</button>
+          <button type="submit" class="btn btn-primary btn-sm">Сохранить</button>
+        </div>
+      </div>
+    </form>
+  `);
+}
+
+function openAvatarModal() {
+  openModal(`
+    <h3 style="margin:0 0 10px">Аватар профиля</h3>
+    <input class="input" type="file" id="avatarFileInput" accept="image/png,image/jpeg,image/webp" style="margin-bottom:12px" />
+    <div style="display:flex;justify-content:center;margin-bottom:14px">
+      <canvas id="avatarCanvas" width="160" height="160" style="border-radius:50%;border:2px solid rgba(255,255,255,0.22);background:#050507"></canvas>
+    </div>
+    <div class="row" style="justify-content:flex-end">
+      <button type="button" class="btn btn-sm" id="closeModalBtn">Отмена</button>
+      <button type="button" class="btn btn-primary btn-sm" id="saveAvatarBtn" disabled>Сохранить</button>
+    </div>
+  `);
+  const input = document.getElementById("avatarFileInput");
+  const canvas = document.getElementById("avatarCanvas");
+  const saveBtn = document.getElementById("saveAvatarBtn");
+  const ctx = canvas.getContext("2d");
+  let readyDataUrl = "";
+  input.addEventListener("change", () => {
+    const file = input.files?.[0];
+    if (!file) return;
+    const img = new Image();
+    img.onload = () => {
+      const s = Math.min(img.width, img.height);
+      ctx.clearRect(0, 0, 160, 160);
+      ctx.drawImage(img, (img.width - s) / 2, (img.height - s) / 2, s, s, 0, 0, 160, 160);
+      readyDataUrl = canvas.toDataURL("image/webp", 0.85);
+      saveBtn.disabled = false;
+    };
+    img.src = URL.createObjectURL(file);
+  });
+  saveBtn.addEventListener("click", async () => {
+    try {
+      await api("/api/profile/avatar", { method: "POST", body: JSON.stringify({ dataUrl: readyDataUrl }) });
+      toast("Фото обновлено");
+      closeModal();
+      await refreshCore();
+      render();
+    } catch (e) {
+      toast(e.message, "err");
+    }
+  });
+}
+
+// Helper for XHR file upload with real progress & speed MB/s
+function bindXhrUpload(formId, endpointBuilder, barWrapId, barId, statusId) {
+  const form = document.getElementById(formId);
+  if (!form) return;
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const file = form.file.files?.[0];
+    if (!file) return;
+    const barWrap = document.getElementById(barWrapId);
+    const bar = document.getElementById(barId);
+    const st = document.getElementById(statusId);
+    const submitBtn = form.querySelector('button[type="submit"]');
+    barWrap.classList.remove("hidden");
+    submitBtn.disabled = true;
+    const startedAt = Date.now();
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", endpointBuilder(form, file));
+    xhr.withCredentials = true;
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable) {
+        const pct = Math.round((ev.loaded / ev.total) * 100);
+        const sec = Math.max(0.2, (Date.now() - startedAt) / 1000);
+        const mbps = (ev.loaded / 1048576 / sec).toFixed(1);
+        bar.style.width = `${pct}%`;
+        st.textContent = pct < 100
+          ? `Загрузка: ${pct}% (${fmtMb(ev.loaded)} / ${fmtMb(ev.total)}) · ${mbps} МБ/с`
+          : "Проверка SHA-256 и сохранение на сервере...";
+      }
+    };
+    xhr.onload = async () => {
+      submitBtn.disabled = false;
+      const data = JSON.parse(xhr.responseText || "{}");
+      if (xhr.status >= 200 && xhr.status < 300) {
+        st.textContent = "Готово! Файл опубликован и доступен лаунчерам.";
+        toast("Успешно опубликовано!");
+        await refreshCore();
+        render();
+      } else {
+        st.textContent = data.message || "Ошибка загрузки";
+        toast(data.message || "Ошибка загрузки", "err");
+      }
+    };
+    xhr.onerror = () => {
+      submitBtn.disabled = false;
+      st.textContent = "Сетевая ошибка при загрузке";
+      toast("Сетевая ошибка", "err");
+    };
+    xhr.send(file);
+  });
+}
+
+// ───────────────────────── RENDER & EVENTS ─────────────────────────
+async function render() {
+  if (cleanupCrystal) {
+    cleanupCrystal();
+    cleanupCrystal = null;
+  }
+  renderHeader();
+  const r = state.route;
+  let html = "";
+  if (r === "/" || r === "") html = renderHome();
+  else if (r.startsWith("/changelog")) html = renderChangelogPage();
+  else if (r.startsWith("/login")) html = renderLoginPage();
+  else if (r.startsWith("/register")) html = renderRegisterPage();
+  else if (r.startsWith("/auth/launcher")) html = renderLauncherAuthPage();
+  else if (r.startsWith("/profile")) html = renderProfilePage();
+  else if (r.startsWith("/support")) html = await renderSupportPage();
+  else if (r.startsWith("/admin")) html = await renderAdminPage();
+  else html = renderHome();
+
+  root.innerHTML = html;
+
+  const heroC = document.getElementById("heroCrystalCanvas");
+  if (heroC) cleanupCrystal = mountHeroCrystal(heroC);
+
+  bindDynamicEvents();
+}
+
+function bindDynamicEvents() {
+  document.getElementById("buyBetaOnlyBtn")?.addEventListener("click", () => openPurchaseModal(null, true));
+  document.getElementById("openAvatarModalBtn")?.addEventListener("click", openAvatarModal);
+
+  document.getElementById("logoutBtn")?.addEventListener("click", async () => {
+    await api("/api/web/logout", { method: "POST" });
+    await refreshCore();
+    toast("Вы вышли из аккаунта");
+    navigate("/");
+  });
+
+  document.getElementById("loginForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/web/login", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
+      await refreshCore();
+      toast("Вход выполнен!");
+      navigate("/profile");
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  document.getElementById("registerForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/web/register", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
+      await refreshCore();
+      toast("Аккаунт создан! Выдано 2 часа бесплатно.");
+      navigate("/profile");
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  document.getElementById("approveLauncherBtn")?.addEventListener("click", async (e) => {
+    try {
+      const res = await api("/api/launcher/device/approve", { method: "POST", body: JSON.stringify({ code: e.currentTarget.dataset.code }) });
+      toast(res.message || "Подтверждено!");
+      e.currentTarget.textContent = "✓ Готово — вернитесь в лаунчер";
+      e.currentTarget.disabled = true;
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  document.getElementById("redeemKeyForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      const res = await api("/api/profile/redeem", { method: "POST", body: JSON.stringify({ key: new FormData(e.target).get("key") }) });
+      toast(res.message);
+      await refreshCore();
+      render();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  document.getElementById("newTicketForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/tickets", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
+      toast("Обращение отправлено");
+      render();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  document.querySelectorAll(".ticket-reply-form").forEach((form) => {
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try {
+        await api(`/api/tickets/${form.dataset.ticketId}/reply`, { method: "POST", body: JSON.stringify({ text: new FormData(form).get("text") }) });
+        toast("Ответ отправлен");
+        render();
+      } catch (err) { toast(err.message, "err"); }
+    });
+  });
+
+  document.getElementById("adminLoginForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/admin/login", { method: "POST", body: JSON.stringify({ key: new FormData(e.target).get("key") }) });
+      await refreshCore();
+      toast("Доступ к админке открыт");
+      render();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  document.getElementById("adminUserSearch")?.addEventListener("input", (e) => {
+    const q = e.target.value.trim().toLowerCase();
+    document.querySelectorAll("#adminUsersBody tr").forEach((tr) => tr.classList.toggle("hidden", q && !tr.dataset.userSearch.includes(q)));
+  });
+
+  document.getElementById("genKeysForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const term = f.term.value;
+    try {
+      await api("/api/admin/keys/generate", {
+        method: "POST",
+        body: JSON.stringify({ plan: f.plan.value, lifetime: term === "lifetime", days: term === "lifetime" ? null : Number(term), count: Number(f.count.value || 1), beta: f.beta.checked, note: f.note.value }),
+      });
+      toast("Ключи созданы");
+      render();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  document.getElementById("plansPriceForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    const plans = (state.adminData?.settings?.plans || []).map((p) => ({
+      id: p.id,
+      priceRub: Number(fd.get("plan_" + p.id)),
+    }));
+    try {
+      await api("/api/admin/plans", { method: "POST", body: JSON.stringify({ plans }) });
+      await refreshCore();
+      toast("Цены тарифов обновлены");
+      render();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  document.getElementById("restoreBackupInput")?.addEventListener("change", async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const snapshot = JSON.parse(await file.text());
+      await api("/api/admin/restore", { method: "POST", body: JSON.stringify({ confirm: true, snapshot }) });
+      toast("База восстановлена из бэкапа!");
+      await refreshCore();
+      render();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  document.getElementById("betaPriceForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/admin/settings", { method: "POST", body: JSON.stringify({ betaPriceRub: Number(new FormData(e.target).get("betaPriceRub")) }) });
+      await refreshCore();
+      toast("Цена Beta сохранена");
+      render();
+    } catch (err) { toast(err.message, "err"); }
+  });
+
+  // Upload handlers for Patch, Launcher, and 300MB Heavy Archive!
+  bindXhrUpload(
+    "patchUploadForm",
+    (f) => `/api/admin/releases/upload?${new URLSearchParams({ slot: f.slot.value, version: f.version.value, changelog: f.changelog.value })}`,
+    "patchBarWrap",
+    "patchBar",
+    "patchStatus"
+  );
+  bindXhrUpload(
+    "launcherUploadForm",
+    (f) => `/api/admin/releases/upload?${new URLSearchParams({ slot: f.slot.value, version: f.version.value, changelog: f.changelog.value })}`,
+    "launcherBarWrap",
+    "launcherBar",
+    "launcherStatus"
+  );
+  bindXhrUpload(
+    "heavyUploadForm",
+    (f, file) => `/api/admin/releases/upload-heavy?${new URLSearchParams({ version: f.version.value, note: f.note.value, name: file.name })}`,
+    "heavyBarWrap",
+    "heavyBar",
+    "heavyStatus"
+  );
+
+  document.getElementById("heavyUrlForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    try {
+      await api("/api/admin/releases/url", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
+      await refreshCore();
+      toast("Ссылка на 300 МБ архив сохранена!");
+      render();
+    } catch (err) { toast(err.message, "err"); }
+  });
+}
+
+document.addEventListener("click", async (e) => {
+  const link = e.target.closest("a[data-link]");
+  if (link) { e.preventDefault(); navigate(link.getAttribute("href")); return; }
+
+  const goAdmin = e.target.closest("[data-go-admin]");
+  if (goAdmin) { navigate("/admin", { adminTab: goAdmin.dataset.goAdmin }); return; }
+
+  const adminTab = e.target.closest("[data-admin-tab]");
+  if (adminTab) { state.adminTab = adminTab.dataset.adminTab; render(); return; }
+
+  const buyBtn = e.target.closest("[data-buy-plan]");
+  if (buyBtn) { openPurchaseModal(buyBtn.dataset.buyPlan, false); return; }
+
+  if (e.target.id === "closeModalBtn" || e.target === modalBackdrop) { closeModal(); return; }
+
+  const grantBtn = e.target.closest("[data-grant-sub]");
+  if (grantBtn) { openGrantSubModal(grantBtn.dataset.grantSub, grantBtn.dataset.uname); return; }
+
+  const resetHwidBtn = e.target.closest("[data-reset-hwid]");
+  if (resetHwidBtn) {
+    await api(`/api/admin/users/${resetHwidBtn.dataset.resetHwid}/reset-hwid`, { method: "POST" });
+    toast("HWID сброшен"); render(); return;
+  }
+
+  const supBtn = e.target.closest("[data-toggle-support]");
+  if (supBtn) {
+    await api(`/api/admin/users/${supBtn.dataset.toggleSupport}/role`, { method: "POST", body: JSON.stringify({ role: supBtn.dataset.curRole === "support" ? "user" : "support" }) });
+    toast("Роль обновлена"); render(); return;
+  }
+
+  const banBtn = e.target.closest("[data-toggle-ban]");
+  if (banBtn) {
+    const next = banBtn.dataset.curBan !== "1";
+    await api(`/api/admin/users/${banBtn.dataset.toggleBan}/ban`, { method: "POST", body: JSON.stringify({ banned: next }) });
+    toast(next ? "Заблокирован" : "Разблокирован"); render(); return;
+  }
+
+  const delKeyBtn = e.target.closest("[data-del-key]");
+  if (delKeyBtn) {
+    await api(`/api/admin/keys/${encodeURIComponent(delKeyBtn.dataset.delKey)}`, { method: "DELETE" });
+    toast("Ключ удалён"); render(); return;
+  }
+
+  const resPurchBtn = e.target.closest("[data-resolve-purchase]");
+  if (resPurchBtn) {
+    const approve = resPurchBtn.dataset.approve === "1";
+    await api(`/api/admin/purchases/${resPurchBtn.dataset.resolvePurchase}/resolve`, { method: "POST", body: JSON.stringify({ approve }) });
+    toast(approve ? "Подтверждено" : "Отклонено"); render(); return;
+  }
+
+  const toggleTicketBtn = e.target.closest("[data-toggle-ticket]");
+  if (toggleTicketBtn) {
+    await api(`/api/tickets/${toggleTicketBtn.dataset.toggleTicket}/close`, {
+      method: "POST",
+      body: JSON.stringify({ reopen: toggleTicketBtn.dataset.reopen === "1" }),
+    });
+    toast(toggleTicketBtn.dataset.reopen === "1" ? "Тикет открыт" : "Тикет закрыт");
+    render(); return;
+  }
+
+  const delRelBtn = e.target.closest("[data-del-release]");
+  if (delRelBtn) {
+    await api(`/api/admin/releases/${delRelBtn.dataset.delRelease}`, { method: "DELETE" });
+    await refreshCore();
+    toast("Релиз снят с публикации"); render(); return;
+  }
+
+  const resetPwBtn = e.target.closest("[data-reset-pw]");
+  if (resetPwBtn) {
+    openModal(`
+      <h3 style="margin:0 0 10px">Новый пароль для ${esc(resetPwBtn.dataset.uname)}</h3>
+      <form id="resetPwForm" data-user-id="${esc(resetPwBtn.dataset.resetPw)}">
+        <div class="field"><label>Новый пароль (от 6 символов)</label><input class="input" type="password" name="password" required minlength="6" /></div>
+        <div class="row" style="justify-content:flex-end">
+          <button type="button" class="btn btn-sm" id="closeModalBtn">Отмена</button>
+          <button type="submit" class="btn btn-primary btn-sm">Сменить</button>
+        </div>
+      </form>
+    `);
+    return;
+  }
+
+  const delUserBtn = e.target.closest("[data-del-user]");
+  if (delUserBtn) {
+    await api(`/api/admin/users/${delUserBtn.dataset.delUser}`, { method: "DELETE" });
+    toast(`Аккаунт ${delUserBtn.dataset.uname} удалён`); render(); return;
+  }
+
+  if (e.target.id === "revokeSubBtn") {
+    await api(`/api/admin/users/${e.target.dataset.userId}/subscription`, { method: "POST", body: JSON.stringify({ revoke: true }) });
+    closeModal(); toast("Подписка отозвана"); render();
+  }
+});
+
+document.addEventListener("submit", async (e) => {
+  if (e.target.id === "purchaseSubmitForm") {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api("/api/purchases", {
+        method: "POST",
+        body: JSON.stringify({ planId: f.planId.value, betaOnly: f.betaOnly.value === "1", includeBeta: Boolean(f.includeBeta?.checked), contact: f.contact.value }),
+      });
+      closeModal();
+      await refreshCore();
+      toast("Заявка отправлена!");
+      navigate("/profile");
+    } catch (err) { toast(err.message, "err"); }
+  } else if (e.target.id === "grantSubForm") {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api(`/api/admin/users/${f.dataset.userId}/subscription`, {
+        method: "POST",
+        body: JSON.stringify({ plan: f.plan.value, days: Number(f.days.value || 0), hours: Number(f.hours?.value || 0), lifetime: f.lifetime.checked, beta: f.beta.checked }),
+      });
+      closeModal(); toast("Подписка обновлена"); render();
+    } catch (err) { toast(err.message, "err"); }
+  } else if (e.target.id === "resetPwForm") {
+    e.preventDefault();
+    const f = e.target;
+    try {
+      await api(`/api/admin/users/${f.dataset.userId}/password`, {
+        method: "POST",
+        body: JSON.stringify({ password: f.password.value }),
+      });
+      closeModal(); toast("Пароль обновлён");
+    } catch (err) { toast(err.message, "err"); }
+  }
+});
+
+window.addEventListener("popstate", () => { state.route = window.location.pathname; render(); });
+
+setInterval(() => {
+  const el = document.getElementById("liveSubTimer");
+  if (el && state.me?.user?.access) el.textContent = fmtRemaining(state.me.user.access);
+}, 30_000);
+
+refreshCore().then(() => render());

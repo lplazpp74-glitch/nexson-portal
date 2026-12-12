@@ -1,0 +1,1479 @@
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { PortalStore, getPlanLabel } from "./lib/store.mjs";
+import {
+  hashPassword,
+  verifyPassword,
+  signToken,
+  verifyToken,
+  normalizeHwid,
+  maskHwid,
+  generateKeyCode,
+  generateDeviceCode,
+} from "./lib/auth.mjs";
+import { inspectZipBuffer } from "./lib/zip.mjs";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+// Load optional local .env file without external packages
+const envFile = path.join(__dirname, ".env");
+if (fs.existsSync(envFile)) {
+  for (const line of fs.readFileSync(envFile, "utf8").split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const eq = trimmed.indexOf("=");
+    if (eq > 0) {
+      const k = trimmed.slice(0, eq).trim();
+      const v = trimmed.slice(eq + 1).trim();
+      if (!(k in process.env)) process.env[k] = v;
+    }
+  }
+}
+
+const PORT = Number(process.env.PORT || 3000);
+const SESSION_SECRET = process.env.SESSION_SECRET || "nexson-local-dev-secret-change-in-prod-32c";
+const ADMIN_KEY = process.env.ADMIN_KEY || process.env.ADMIN_PASSWORD || "NXN-ADMIN-7K9P-4X2M";
+const PUBLIC_DIR = path.join(__dirname, "public");
+const DATA_DIR = path.join(__dirname, "data");
+const MAX_UPLOAD_BYTES = 120 * 1024 * 1024; // 120 MB for code patches & launcher .exe
+const MAX_HEAVY_BYTES = 700 * 1024 * 1024; // 700 MB streaming upload directly to disk (zero RAM bloat)
+
+const store = new PortalStore(DATA_DIR);
+
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".webp": "image/webp",
+  ".ico": "image/x-icon",
+  ".zip": "application/zip",
+  ".exe": "application/vnd.microsoft.portable-executable",
+};
+
+function sendJson(res, status, data, extraHeaders = {}) {
+  const payload = JSON.stringify(data);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    ...extraHeaders,
+  });
+  res.end(payload);
+}
+
+function parseCookies(req) {
+  const out = {};
+  const raw = req.headers.cookie || "";
+  for (const part of raw.split(";")) {
+    const idx = part.indexOf("=");
+    if (idx > 0) {
+      out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return out;
+}
+
+function makeCookie(name, value, maxAgeSec) {
+  const secure = process.env.NODE_ENV === "production" ? "; Secure" : "";
+  return `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${secure}`;
+}
+
+function readJsonBody(req, limitBytes = 4 * 1024 * 1024) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > limitBytes) {
+        reject(new Error("BODY_TOO_LARGE"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => {
+      if (chunks.length === 0) return resolve({});
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      } catch {
+        reject(new Error("INVALID_JSON"));
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function readRawBuffer(req, limitBytes = MAX_UPLOAD_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > limitBytes) {
+        reject(new Error("FILE_TOO_LARGE"));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+    req.on("error", reject);
+  });
+}
+
+function streamRequestToFile(req, destPath, limitBytes) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash("sha256");
+    const ws = fs.createWriteStream(destPath);
+    let total = 0;
+    let failed = false;
+
+    const abort = (err) => {
+      if (failed) return;
+      failed = true;
+      ws.destroy();
+      fs.rm(destPath, { force: true }, () => {});
+      reject(err);
+    };
+
+    req.on("data", (chunk) => {
+      total += chunk.length;
+      if (total > limitBytes) {
+        req.destroy();
+        abort(new Error("FILE_TOO_LARGE"));
+        return;
+      }
+      hash.update(chunk);
+      if (!ws.write(chunk)) {
+        req.pause();
+        ws.once("drain", () => req.resume());
+      }
+    });
+    req.on("end", () => {
+      if (!failed) ws.end();
+    });
+    req.on("error", abort);
+    ws.on("error", abort);
+    ws.on("finish", () => {
+      if (!failed) {
+        resolve({ size: total, sha256: hash.digest("hex") });
+      }
+    });
+  });
+}
+
+const loginAttempts = new Map();
+function rateLimited(req, bucket, max = 8, windowMs = 10 * 60 * 1000) {
+  const ip = req.headers["x-forwarded-for"]?.split(",")[0]?.trim() || req.socket.remoteAddress || "?";
+  const key = `${bucket}:${ip}`;
+  const now = Date.now();
+  const rec = loginAttempts.get(key);
+  if (!rec || now - rec.start > windowMs) {
+    loginAttempts.set(key, { start: now, count: 1 });
+    return false;
+  }
+  rec.count++;
+  return rec.count > max;
+}
+setInterval(() => {
+  const now = Date.now();
+  for (const [k, v] of loginAttempts) if (now - v.start > 10 * 60 * 1000) loginAttempts.delete(k);
+}, 60_000).unref();
+
+function getPublicBaseUrl(req) {
+  if (process.env.PUBLIC_URL) return process.env.PUBLIC_URL.replace(/\/+$/, "");
+  const proto = req.headers["x-forwarded-proto"] || "http";
+  const host = req.headers["x-forwarded-host"] || req.headers.host || `localhost:${PORT}`;
+  return `${proto}://${host}`;
+}
+
+function getWebUser(req) {
+  const cookies = parseCookies(req);
+  const auth = req.headers.authorization || "";
+  const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : cookies.nxn_web;
+  const decoded = verifyToken(token, SESSION_SECRET);
+  if (!decoded || decoded.kind !== "web") return null;
+  return store.findUserById(decoded.sub);
+}
+
+function isAdminAuthorized(req) {
+  const cookies = parseCookies(req);
+  const adminHeader = req.headers["x-admin-token"];
+  const token = adminHeader || cookies.nxn_admin;
+  const decoded = verifyToken(token, SESSION_SECRET);
+  return Boolean(decoded && decoded.kind === "admin");
+}
+
+function getLauncherSession(req, bodyToken = null) {
+  const raw =
+    req.headers["x-session-token"] ||
+    (req.headers.authorization?.startsWith("Bearer ")
+      ? req.headers.authorization.slice(7).trim()
+      : null) ||
+    bodyToken;
+  const decoded = verifyToken(raw, SESSION_SECRET);
+  if (!decoded || decoded.kind !== "launcher") return null;
+  const user = store.findUserById(decoded.sub);
+  if (!user) return null;
+  // If user has bound HWID and token carries HWID, enforce match
+  if (user.hwid && decoded.hwid && user.hwid !== decoded.hwid) return null;
+  return { user, decoded };
+}
+
+function buildLauncherProfilePayload(user, sessionToken = null) {
+  const access = store.resolveAccess(user);
+  const payload = {
+    ok: true,
+    uid: user.uid,
+    nickname: user.username,
+    username: user.username,
+    avatarUrl: user.avatarUrl || "",
+    plan: access.plan,
+    planLabel: access.planLabel,
+    expiresAt: access.lifetime ? null : access.expiresAt,
+    lifetime: access.lifetime,
+    beta: access.beta,
+    isTrial: access.isTrial,
+    hwidMasked: maskHwid(user.hwid),
+  };
+  if (sessionToken) payload.sessionToken = sessionToken;
+  return payload;
+}
+
+function bindHwidAndCheckTrial(user, rawHwid) {
+  const hwid = normalizeHwid(rawHwid);
+  if (!hwid) {
+    return {
+      ok: false,
+      status: 400,
+      code: "HWID_INVALID",
+      message: "Отсутствует или некорректный идентификатор устройства (HWID)",
+    };
+  }
+
+  const access = store.resolveAccess(user);
+  if (access.banned) {
+    return {
+      ok: false,
+      status: 403,
+      code: "ACCOUNT_BANNED",
+      message: access.banReason || "Аккаунт заблокирован",
+    };
+  }
+
+  if (!access.active) {
+    return {
+      ok: false,
+      status: 403,
+      code: "SUBSCRIPTION_EXPIRED",
+      message: "Подписка не активна или истекла. Продлите подписку в профиле на сайте.",
+    };
+  }
+
+  // Prevent repeated free 2h trials on the same HWID across different accounts
+  if (access.isTrial) {
+    const rec = store.state.trialHwids[hwid];
+    if (rec && rec.firstUid !== user.uid) {
+      if (!rec.attempts.includes(user.uid)) {
+        rec.attempts.push(user.uid);
+        store.logEvent("trial_block", `Повторная попытка пробного периода на HWID ${maskHwid(hwid)}`, {
+          uid: user.uid,
+          firstUid: rec.firstUid,
+        });
+        store.save();
+      }
+      return {
+        ok: false,
+        status: 403,
+        code: "TRIAL_HWID_USED",
+        message: "Пробный период уже был использован на этом устройстве. Оформите подписку на сайте.",
+      };
+    }
+    if (!rec) {
+      store.state.trialHwids[hwid] = {
+        firstUid: user.uid,
+        firstAt: new Date().toISOString(),
+        attempts: [user.uid],
+      };
+    }
+  }
+
+  if (!user.hwid) {
+    user.hwid = hwid;
+    user.hwidBoundAt = new Date().toISOString();
+    store.logEvent("hwid_bind", `Привязан HWID ${maskHwid(hwid)} к UID ${user.uid} (${user.username})`, {
+      uid: user.uid,
+      hwidMasked: maskHwid(hwid),
+    });
+    store.save();
+  } else if (user.hwid !== hwid) {
+    store.logEvent("hwid_mismatch", `Отказ входа с чужого ПК для UID ${user.uid} (${user.username})`, {
+      uid: user.uid,
+      attempted: maskHwid(hwid),
+    });
+    store.save();
+    return {
+      ok: false,
+      status: 403,
+      code: "HWID_MISMATCH",
+      message: "Аккаунт уже привязан к другому ПК. Сбросить HWID может администратор.",
+    };
+  }
+
+  return { ok: true, hwid, access };
+}
+
+function selectReleaseSlot(kind, allowBeta) {
+  const betaSlot = store.state.releases[`${kind}_beta`];
+  const stableSlot = store.state.releases[`${kind}_stable`];
+  if (allowBeta && betaSlot) return { ...betaSlot, selectedChannel: "beta" };
+  if (stableSlot) return { ...stableSlot, selectedChannel: "stable" };
+  return null;
+}
+
+function serveDownloadSlot(req, res, slot, fallbackFilename) {
+  if (!slot) {
+    return sendJson(res, 404, {
+      ok: false,
+      code: "RELEASE_NOT_PUBLISHED",
+      message: "Сборка ещё не опубликована администратором",
+    });
+  }
+  if (slot.externalUrl) {
+    res.writeHead(302, { Location: slot.externalUrl, "Cache-Control": "no-store" });
+    res.end();
+    return;
+  }
+  const filePath = path.join(store.uploadsDir, path.basename(slot.fileName || ""));
+  if (!slot.fileName || !fs.existsSync(filePath)) {
+    return sendJson(res, 404, {
+      ok: false,
+      code: "FILE_MISSING",
+      message: "Файл сборки не найден на сервере",
+    });
+  }
+  const stat = fs.statSync(filePath);
+  const ext = path.extname(fallbackFilename).toLowerCase();
+  res.writeHead(200, {
+    "Content-Type": MIME[ext] || "application/octet-stream",
+    "Content-Length": stat.size,
+    "Content-Disposition": `attachment; filename="${fallbackFilename}"`,
+    "Cache-Control": "no-store",
+  });
+  fs.createReadStream(filePath).pipe(res);
+}
+
+// Clean up expired launcher device codes periodically
+setInterval(() => {
+  const now = Date.now();
+  const before = store.state.deviceCodes.length;
+  store.state.deviceCodes = store.state.deviceCodes.filter((d) => d.expiresAtMs > now);
+  if (store.state.deviceCodes.length !== before) store.save();
+}, 60_000).unref();
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  const pathname = url.pathname;
+  const method = req.method || "GET";
+
+  // CORS for desktop launcher / API calls
+  res.setHeader("Access-Control-Allow-Origin", req.headers.origin || "*");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-session-token, x-admin-token, x-file-name");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  if (method === "OPTIONS") {
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
+  try {
+    // ───────────────────────── PUBLIC INFO ─────────────────────────
+    if (method === "GET" && pathname === "/api/public/summary") {
+      const clientStable = store.state.releases.client_stable;
+      const launcherStable = store.state.releases.launcher_stable;
+      return sendJson(res, 200, {
+        ok: true,
+        clientVersion: clientStable?.version || "3.8.0",
+        launcherVersion: launcherStable?.version || "2.0.0",
+        minecraftVersion: "1.21.11 Fabric",
+        hasLauncherFile: Boolean(launcherStable || store.state.releases.launcher_beta),
+        settings: store.state.settings,
+        changelog: store.state.changelog.slice(0, 30),
+        stats: {
+          users: store.state.users.length,
+          releases: store.state.changelog.length,
+        },
+      });
+    }
+
+    // ───────────────────────── WEB AUTH (ACCOUNT-BASED) ─────────────────────────
+    if (method === "POST" && pathname === "/api/web/register") {
+      const body = await readJsonBody(req);
+      const username = String(body.username || "").trim();
+      const email = String(body.email || "").trim().toLowerCase();
+      const password = String(body.password || "");
+
+      if (!/^[a-zA-Z0-9_]{3,20}$/.test(username)) {
+        return sendJson(res, 400, { ok: false, message: "Логин: от 3 до 20 символов (латиница, цифры, _)" });
+      }
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        return sendJson(res, 400, { ok: false, message: "Укажите корректную почту" });
+      }
+      if (password.length < 6) {
+        return sendJson(res, 400, { ok: false, message: "Пароль должен быть не короче 6 символов" });
+      }
+      if (store.findUserByLogin(username)) {
+        return sendJson(res, 409, { ok: false, message: "Этот логин уже занят" });
+      }
+      if (store.findUserByLogin(email)) {
+        return sendJson(res, 409, { ok: false, message: "Эта почта уже зарегистрирована" });
+      }
+
+      const nowMs = Date.now();
+      const nowIso = new Date(nowMs).toISOString();
+      const trialExpiresIso = new Date(nowMs + 2 * 3600 * 1000).toISOString(); // 2h trial from registration
+
+      const user = {
+        id: crypto.randomUUID(),
+        uid: store.state.nextUid++,
+        username,
+        email,
+        passwordHash: hashPassword(password),
+        avatarUrl: "",
+        role: "user",
+        subscription: {
+          plan: "none",
+          lifetime: false,
+          expiresAt: null,
+          beta: false,
+          updatedAt: nowIso,
+        },
+        trial: {
+          used: true,
+          startedAt: nowIso,
+          expiresAt: trialExpiresIso,
+        },
+        hwid: null,
+        hwidBoundAt: null,
+        banned: false,
+        banReason: "",
+        cloudPrivacy: { showOnline: true, showServer: true, showMode: true },
+        createdAt: nowIso,
+      };
+      store.state.users.push(user);
+      store.logEvent("register", `Новый аккаунт UID ${user.uid} (${username}) — выдан пробный период 2 ч`, {
+        uid: user.uid,
+      });
+      store.save();
+
+      const token = signToken({ kind: "web", sub: user.id, uid: user.uid }, SESSION_SECRET);
+      return sendJson(
+        res,
+        201,
+        { ok: true, user: store.serializeUser(user) },
+        { "Set-Cookie": makeCookie("nxn_web", token, 60 * 60 * 24 * 14) }
+      );
+    }
+
+    if (method === "POST" && pathname === "/api/web/login") {
+      const body = await readJsonBody(req);
+      const login = String(body.login || "").trim();
+      const password = String(body.password || "");
+      if (rateLimited(req, "weblogin")) {
+        return sendJson(res, 429, { ok: false, message: "Слишком много попыток входа. Подождите 10 минут." });
+      }
+      const user = store.findUserByLogin(login);
+      if (!user || !verifyPassword(password, user.passwordHash)) {
+        return sendJson(res, 401, { ok: false, message: "Неверный логин/почта или пароль" });
+      }
+      if (user.banned) {
+        return sendJson(res, 403, { ok: false, message: user.banReason || "Аккаунт заблокирован" });
+      }
+      const token = signToken({ kind: "web", sub: user.id, uid: user.uid }, SESSION_SECRET);
+      return sendJson(
+        res,
+        200,
+        { ok: true, user: store.serializeUser(user) },
+        { "Set-Cookie": makeCookie("nxn_web", token, 60 * 60 * 24 * 14) }
+      );
+    }
+
+    if (method === "POST" && pathname === "/api/web/logout") {
+      return sendJson(
+        res,
+        200,
+        { ok: true },
+        { "Set-Cookie": [makeCookie("nxn_web", "", 0), makeCookie("nxn_admin", "", 0)] }
+      );
+    }
+
+    if (method === "GET" && pathname === "/api/web/me") {
+      const user = getWebUser(req);
+      if (!user) {
+        return sendJson(res, 200, { ok: true, authenticated: false, isAdmin: isAdminAuthorized(req), user: null });
+      }
+      const myPurchases = store.state.purchases.filter((p) => p.userId === user.id);
+      const myTickets = store.state.tickets.filter((t) => t.userId === user.id);
+      return sendJson(res, 200, {
+        ok: true,
+        authenticated: true,
+        isAdmin: isAdminAuthorized(req),
+        user: store.serializeUser(user),
+        purchases: myPurchases,
+        tickets: myTickets,
+      });
+    }
+
+    // ───────────────────────── PROFILE ACTIONS ─────────────────────────
+    if (method === "POST" && pathname === "/api/profile/redeem") {
+      const user = getWebUser(req);
+      if (!user) return sendJson(res, 401, { ok: false, message: "Войдите в аккаунт" });
+      if (user.banned) return sendJson(res, 403, { ok: false, message: "Аккаунт заблокирован" });
+
+      const body = await readJsonBody(req);
+      const code = String(body.key || "").trim().toUpperCase();
+      const keyObj = store.state.keys.find((k) => k.code === code);
+      if (!keyObj) {
+        return sendJson(res, 404, { ok: false, message: "Ключ не найден" });
+      }
+      if (keyObj.usedByUid) {
+        return sendJson(res, 409, { ok: false, message: "Этот ключ уже активирован" });
+      }
+
+      store.applySubscriptionToUser(user, {
+        plan: keyObj.plan,
+        days: keyObj.days,
+        lifetime: keyObj.lifetime,
+        beta: keyObj.beta,
+      });
+      keyObj.usedByUid = user.uid;
+      keyObj.usedByUsername = user.username;
+      keyObj.usedAt = new Date().toISOString();
+
+      store.logEvent("key_redeem", `UID ${user.uid} (${user.username}) активировал ключ ${code} на аккаунт`, {
+        uid: user.uid,
+        code,
+        plan: keyObj.plan,
+      });
+      store.save();
+
+      return sendJson(res, 200, {
+        ok: true,
+        message: `Подписка ${getPlanLabel(keyObj.plan)} успешно начислена на ваш аккаунт!`,
+        user: store.serializeUser(user),
+      });
+    }
+
+    if (method === "POST" && pathname === "/api/profile/avatar") {
+      const user = getWebUser(req);
+      if (!user) return sendJson(res, 401, { ok: false, message: "Войдите в аккаунт" });
+      const body = await readJsonBody(req, 1_500_000);
+      const dataUrl = String(body.dataUrl || "");
+      if (dataUrl && !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(dataUrl)) {
+        return sendJson(res, 400, { ok: false, message: "Поддерживаются только PNG, JPG или WEBP" });
+      }
+      user.avatarUrl = dataUrl;
+      store.save();
+      return sendJson(res, 200, { ok: true, user: store.serializeUser(user) });
+    }
+
+    if (method === "POST" && pathname === "/api/cloud/privacy") {
+      const user = getWebUser(req);
+      if (!user) return sendJson(res, 401, { ok: false, message: "Войдите в аккаунт" });
+      const body = await readJsonBody(req);
+      user.cloudPrivacy = {
+        showOnline: Boolean(body.showOnline),
+        showServer: Boolean(body.showServer),
+        showMode: Boolean(body.showMode),
+      };
+      store.save();
+      return sendJson(res, 200, { ok: true, cloudPrivacy: user.cloudPrivacy });
+    }
+
+    // ───────────────────────── PURCHASE REQUESTS (MANUAL CONFIRM) ─────────────────────────
+    if (method === "POST" && pathname === "/api/purchases") {
+      const user = getWebUser(req);
+      if (!user) return sendJson(res, 401, { ok: false, message: "Войдите в аккаунт для оформления заявки" });
+      const body = await readJsonBody(req);
+      const planId = String(body.planId || "");
+      const includeBeta = Boolean(body.includeBeta);
+      const betaOnly = Boolean(body.betaOnly);
+      const contact = String(body.contact || "").trim().slice(0, 80);
+
+      let amountRub = 0;
+      let label = "";
+      const betaPrice = store.state.settings.betaPriceRub;
+
+      if (betaOnly) {
+        if (!betaPrice || betaPrice <= 0) {
+          return sendJson(res, 400, { ok: false, message: "Покупка Beta пока не открыта администратором" });
+        }
+        amountRub = betaPrice;
+        label = "Доступ Beta";
+      } else {
+        const plan = store.state.settings.plans.find((p) => p.id === planId);
+        if (!plan) return sendJson(res, 400, { ok: false, message: "Некорректный тариф" });
+        amountRub = plan.priceRub;
+        label = `Подписка ${plan.title}`;
+        if (includeBeta) {
+          if (!betaPrice || betaPrice <= 0) {
+            return sendJson(res, 400, { ok: false, message: "Опция Beta пока недоступна" });
+          }
+          amountRub += betaPrice;
+          label += " + Beta";
+        }
+      }
+
+      const purchase = {
+        id: crypto.randomUUID().slice(0, 8).toUpperCase(),
+        userId: user.id,
+        uid: user.uid,
+        username: user.username,
+        planId: betaOnly ? "beta_only" : planId,
+        includeBeta: includeBeta || betaOnly,
+        betaOnly,
+        label,
+        amountRub,
+        contact,
+        status: "pending", // pending | approved | rejected
+        createdAt: new Date().toISOString(),
+        resolvedAt: null,
+      };
+      store.state.purchases.unshift(purchase);
+      store.logEvent("purchase_new", `Новая заявка #${purchase.id} от UID ${user.uid}: ${label} (${amountRub} ₽)`, {
+        uid: user.uid,
+        purchaseId: purchase.id,
+      });
+      store.save();
+      return sendJson(res, 201, { ok: true, purchase });
+    }
+
+    // ───────────────────────── SUPPORT TICKETS ─────────────────────────
+    if (method === "GET" && pathname === "/api/tickets") {
+      const user = getWebUser(req);
+      const admin = isAdminAuthorized(req);
+      if (!user && !admin) return sendJson(res, 401, { ok: false, message: "Требуется авторизация" });
+      const canSeeAll = admin || user?.role === "owner" || user?.role === "support";
+      const list = canSeeAll
+        ? store.state.tickets
+        : store.state.tickets.filter((t) => t.userId === user.id);
+      return sendJson(res, 200, { ok: true, tickets: list, canModerate: canSeeAll });
+    }
+
+    if (method === "POST" && pathname === "/api/tickets") {
+      const user = getWebUser(req);
+      if (!user) return sendJson(res, 401, { ok: false, message: "Войдите в аккаунт" });
+      const body = await readJsonBody(req);
+      const subject = String(body.subject || "").trim().slice(0, 100);
+      const text = String(body.text || "").trim().slice(0, 2000);
+      if (subject.length < 3 || text.length < 5) {
+        return sendJson(res, 400, { ok: false, message: "Укажите тему и описание проблемы" });
+      }
+      const ticket = {
+        id: crypto.randomUUID().slice(0, 8).toUpperCase(),
+        userId: user.id,
+        uid: user.uid,
+        username: user.username,
+        subject,
+        status: "open", // open | closed
+        messages: [
+          {
+            id: crypto.randomUUID(),
+            authorUid: user.uid,
+            authorName: user.username,
+            authorRole: user.role,
+            text,
+            at: new Date().toISOString(),
+          },
+        ],
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+      };
+      store.state.tickets.unshift(ticket);
+      store.save();
+      return sendJson(res, 201, { ok: true, ticket });
+    }
+
+    const ticketCloseMatch = pathname.match(/^\/api\/tickets\/([^/]+)\/close$/);
+    if (method === "POST" && ticketCloseMatch) {
+      const user = getWebUser(req);
+      const admin = isAdminAuthorized(req);
+      if (!user && !admin) return sendJson(res, 401, { ok: false, message: "Требуется авторизация" });
+      const ticket = store.state.tickets.find((t) => t.id === ticketCloseMatch[1]);
+      if (!ticket) return sendJson(res, 404, { ok: false, message: "Тикет не найден" });
+      const canModerate = admin || user?.role === "owner" || user?.role === "support";
+      if (!canModerate && ticket.userId !== user?.id) {
+        return sendJson(res, 403, { ok: false, message: "Нет доступа к чужому тикету" });
+      }
+      const body = await readJsonBody(req);
+      ticket.status = body.reopen ? "open" : "closed";
+      ticket.updatedAt = new Date().toISOString();
+      store.save();
+      return sendJson(res, 200, { ok: true, ticket });
+    }
+
+    const ticketReplyMatch = pathname.match(/^\/api\/tickets\/([^/]+)\/reply$/);
+    if (method === "POST" && ticketReplyMatch) {
+      const user = getWebUser(req);
+      const admin = isAdminAuthorized(req);
+      if (!user && !admin) return sendJson(res, 401, { ok: false, message: "Требуется авторизация" });
+      const ticket = store.state.tickets.find((t) => t.id === ticketReplyMatch[1]);
+      if (!ticket) return sendJson(res, 404, { ok: false, message: "Тикет не найден" });
+      const canModerate = admin || user?.role === "owner" || user?.role === "support";
+      if (!canModerate && ticket.userId !== user?.id) {
+        return sendJson(res, 403, { ok: false, message: "Нет доступа к чужому тикету" });
+      }
+      const body = await readJsonBody(req);
+      const text = String(body.text || "").trim().slice(0, 2000);
+      if (!text) return sendJson(res, 400, { ok: false, message: "Сообщение пустое" });
+      ticket.messages.push({
+        id: crypto.randomUUID(),
+        authorUid: user ? user.uid : 1,
+        authorName: user ? user.username : "Администратор",
+        authorRole: admin || user?.role === "owner" ? "owner" : user?.role || "user",
+        text,
+        at: new Date().toISOString(),
+      });
+      ticket.updatedAt = new Date().toISOString();
+      store.save();
+      return sendJson(res, 200, { ok: true, ticket });
+    }
+
+    // ───────────────────────── LAUNCHER API (LOGIN + AUTO-AUTH THROUGH SITE) ─────────────────────────
+    if (method === "POST" && (pathname === "/api/launcher/login" || pathname === "/api/auth/login")) {
+      const body = await readJsonBody(req);
+      const login = String(body.login || "").trim();
+      const password = String(body.password || "");
+      const keyCode = String(body.key || "").trim().toUpperCase();
+      const rawHwid = body.hwid;
+
+      let user = null;
+      if (login && rateLimited(req, "launcherlogin", 12)) {
+        return sendJson(res, 429, { ok: false, code: "RATE_LIMITED", message: "Слишком много попыток входа. Подождите 10 минут." });
+      }
+      if (login) {
+        user = store.findUserByLogin(login);
+        if (!user) {
+          return sendJson(res, 404, { ok: false, code: "ACCOUNT_NOT_FOUND", message: "Аккаунт не найден" });
+        }
+        if (!password || !verifyPassword(password, user.passwordHash)) {
+          return sendJson(res, 401, { ok: false, code: "INVALID_CREDENTIALS", message: "Неверный логин или пароль" });
+        }
+      } else if (keyCode) {
+        // Legacy fallback: find account that redeemed this key
+        const keyObj = store.state.keys.find((k) => k.code === keyCode);
+        if (!keyObj) {
+          return sendJson(res, 404, { ok: false, code: "KEY_NOT_FOUND", message: "Ключ не найден" });
+        }
+        if (!keyObj.usedByUid) {
+          return sendJson(res, 403, {
+            ok: false,
+            code: "KEY_NOT_CLAIMED",
+            message: "Сначала активируйте этот ключ в профиле на сайте",
+          });
+        }
+        user = store.findUserByUid(keyObj.usedByUid);
+      } else {
+        return sendJson(res, 400, { ok: false, code: "LOGIN_REQUIRED", message: "Укажите логин и пароль аккаунта" });
+      }
+
+      const check = bindHwidAndCheckTrial(user, rawHwid);
+      if (!check.ok) {
+        return sendJson(res, check.status, { ok: false, code: check.code, message: check.message });
+      }
+
+      const sessionToken = signToken(
+        { kind: "launcher", sub: user.id, uid: user.uid, hwid: check.hwid },
+        SESSION_SECRET,
+        60 * 60 * 24 * 30
+      );
+      store.logEvent("launcher_login", `Вход в лаунчер: UID ${user.uid} (${user.username})`, {
+        uid: user.uid,
+        launcherVersion: body.launcherVersion || "unknown",
+      });
+      store.save();
+      return sendJson(res, 200, buildLauncherProfilePayload(user, sessionToken));
+    }
+
+    // Launcher 1-click Web Auto-Login: Step 1 — Launcher creates a device code & opens browser
+    if (method === "POST" && pathname === "/api/launcher/device/start") {
+      const body = await readJsonBody(req);
+      const hwid = normalizeHwid(body.hwid);
+      if (!hwid) {
+        return sendJson(res, 400, { ok: false, code: "HWID_INVALID", message: "Некорректный HWID" });
+      }
+      const code = generateDeviceCode();
+      const deviceSecret = crypto.randomBytes(24).toString("hex");
+      const expiresAtMs = Date.now() + 10 * 60 * 1000;
+      store.state.deviceCodes.push({
+        code,
+        deviceSecret,
+        hwid,
+        launcherVersion: String(body.launcherVersion || ""),
+        approvedUserId: null,
+        expiresAtMs,
+      });
+      store.save();
+      const baseUrl = getPublicBaseUrl(req);
+      return sendJson(res, 200, {
+        ok: true,
+        code,
+        deviceSecret,
+        authUrl: `${baseUrl}/auth/launcher?code=${encodeURIComponent(code)}`,
+        expiresIn: 600,
+      });
+    }
+
+    // Launcher 1-click Web Auto-Login: Step 2 — Logged-in user approves on the website
+    if (method === "POST" && pathname === "/api/launcher/device/approve") {
+      const user = getWebUser(req);
+      if (!user) return sendJson(res, 401, { ok: false, message: "Сначала войдите в аккаунт на сайте" });
+      const body = await readJsonBody(req);
+      const code = String(body.code || "").trim().toUpperCase();
+      const entry = store.state.deviceCodes.find((d) => d.code === code && d.expiresAtMs > Date.now());
+      if (!entry) {
+        return sendJson(res, 404, { ok: false, message: "Код входа не найден или истёк. Повторите вход из лаунчера." });
+      }
+      const check = bindHwidAndCheckTrial(user, entry.hwid);
+      if (!check.ok) {
+        return sendJson(res, check.status, { ok: false, code: check.code, message: check.message });
+      }
+      entry.approvedUserId = user.id;
+      store.logEvent("launcher_web_auth", `Подтверждён авто-вход лаунчера через сайт для UID ${user.uid} (${user.username})`, {
+        uid: user.uid,
+      });
+      store.save();
+      return sendJson(res, 200, { ok: true, message: "Вход подтверждён! Можно вернуться в лаунчер." });
+    }
+
+    // Launcher 1-click Web Auto-Login: Step 3 — Launcher polls and receives sessionToken
+    if (method === "POST" && pathname === "/api/launcher/device/poll") {
+      const body = await readJsonBody(req);
+      const code = String(body.code || "").trim().toUpperCase();
+      const deviceSecret = String(body.deviceSecret || "");
+      const idx = store.state.deviceCodes.findIndex(
+        (d) => d.code === code && d.deviceSecret === deviceSecret && d.expiresAtMs > Date.now()
+      );
+      if (idx === -1) {
+        return sendJson(res, 404, { ok: false, code: "DEVICE_CODE_EXPIRED", message: "Код истёк" });
+      }
+      const entry = store.state.deviceCodes[idx];
+      if (!entry.approvedUserId) {
+        return sendJson(res, 202, { ok: false, pending: true, message: "Ожидание подтверждения на сайте" });
+      }
+      const user = store.findUserById(entry.approvedUserId);
+      store.state.deviceCodes.splice(idx, 1);
+      store.save();
+      if (!user) {
+        return sendJson(res, 404, { ok: false, code: "ACCOUNT_NOT_FOUND", message: "Аккаунт не найден" });
+      }
+      const sessionToken = signToken(
+        { kind: "launcher", sub: user.id, uid: user.uid, hwid: entry.hwid },
+        SESSION_SECRET,
+        60 * 60 * 24 * 30
+      );
+      return sendJson(res, 200, buildLauncherProfilePayload(user, sessionToken));
+    }
+
+    if (method === "POST" && pathname === "/api/auth/verify") {
+      const body = await readJsonBody(req);
+      const session = getLauncherSession(req, body.sessionToken);
+      if (!session) {
+        return sendJson(res, 401, { ok: false, code: "SESSION_INVALID", message: "Сессия недействительна" });
+      }
+      const access = store.resolveAccess(session.user);
+      if (access.banned) {
+        return sendJson(res, 403, { ok: false, code: "ACCOUNT_BANNED", message: access.banReason });
+      }
+      if (!access.active) {
+        return sendJson(res, 403, { ok: false, code: "SUBSCRIPTION_EXPIRED", message: "Подписка истекла" });
+      }
+      return sendJson(res, 200, buildLauncherProfilePayload(session.user));
+    }
+
+    if (method === "GET" && pathname === "/api/manifest") {
+      const session = getLauncherSession(req);
+      if (!session) {
+        return sendJson(res, 401, { ok: false, code: "UNAUTHORIZED", message: "Требуется сессия лаунчера" });
+      }
+      const access = store.resolveAccess(session.user);
+      if (!access.active) {
+        return sendJson(res, 403, { ok: false, code: "SUBSCRIPTION_EXPIRED", message: "Нет активной подписки" });
+      }
+      const clientSlot = selectReleaseSlot("client", access.beta);
+      const launcherSlot = selectReleaseSlot("launcher", access.beta);
+      const heavySlot = store.state.releases.heavy_resources;
+      if (!clientSlot && !heavySlot) {
+        return sendJson(res, 404, {
+          ok: false,
+          code: "RELEASE_NOT_PUBLISHED",
+          message: "Сборка клиента ещё не опубликована администратором",
+        });
+      }
+      const base = getPublicBaseUrl(req);
+      return sendJson(res, 200, {
+        ok: true,
+        releaseId: clientSlot?.id || heavySlot?.id,
+        version: clientSlot?.version || heavySlot?.version,
+        channel: clientSlot?.selectedChannel || "stable",
+        beta: clientSlot?.selectedChannel === "beta",
+        changelog: clientSlot?.changelog || heavySlot?.changelog || "",
+        downloadUrl: clientSlot ? `${base}/download/latest.zip` : null,
+        sha256: clientSlot?.sha256 || "",
+        size: clientSlot?.size || 0,
+        files: clientSlot?.files || [],
+        heavyResources: heavySlot
+          ? {
+              version: heavySlot.version,
+              downloadUrl: `${base}/download/resources.zip`,
+              sha256: heavySlot.sha256 || "",
+              size: heavySlot.size || 0,
+              note: heavySlot.changelog || "",
+            }
+          : null,
+        launcherVersion: launcherSlot?.version || "2.0.0",
+        launcherChannel: launcherSlot?.selectedChannel || "stable",
+        launcherDownloadUrl: launcherSlot ? `${base}/download/launcher.exe` : null,
+        launcherSha256: launcherSlot?.sha256 || "",
+        launcherChangelog: launcherSlot?.changelog || "",
+      });
+    }
+
+    // Protected Heavy Resources (~300 MB) download — Launcher session ONLY
+    if (method === "GET" && pathname === "/download/resources.zip") {
+      const session = getLauncherSession(req);
+      if (!session) {
+        return sendJson(res, 401, { ok: false, code: "UNAUTHORIZED", message: "Архив ресурсов доступен только через лаунчер" });
+      }
+      const access = store.resolveAccess(session.user);
+      if (!access.active) {
+        return sendJson(res, 403, { ok: false, code: "SUBSCRIPTION_EXPIRED", message: "Нет активной подписки" });
+      }
+      const slot = store.state.releases.heavy_resources;
+      store.logEvent("download_heavy", `Скачивание тяжёлых ресурсов (${slot?.version || "?"}) для UID ${session.user.uid}`, {
+        uid: session.user.uid,
+      });
+      store.save();
+      return serveDownloadSlot(req, res, slot, slot?.originalName || "nexon-client-release.zip");
+    }
+
+    // Protected ZIP download — Launcher session ONLY
+    if (method === "GET" && (pathname === "/download/latest.zip" || pathname === "/download/client.zip")) {
+      const session = getLauncherSession(req);
+      if (!session) {
+        return sendJson(res, 401, { ok: false, code: "UNAUTHORIZED", message: "Архив клиента доступен только через лаунчер" });
+      }
+      const access = store.resolveAccess(session.user);
+      if (!access.active) {
+        return sendJson(res, 403, { ok: false, code: "SUBSCRIPTION_EXPIRED", message: "Нет активной подписки" });
+      }
+      const slot = selectReleaseSlot("client", access.beta);
+      store.logEvent("download_client", `Скачивание клиента (${slot?.version || "?"}) для UID ${session.user.uid}`, {
+        uid: session.user.uid,
+      });
+      store.save();
+      return serveDownloadSlot(req, res, slot, "nexon-client.zip");
+    }
+
+    // Protected Launcher .exe download — Web session OR Launcher session with active access
+    if (method === "GET" && pathname === "/download/launcher.exe") {
+      const launcherSess = getLauncherSession(req);
+      const user = launcherSess ? launcherSess.user : getWebUser(req);
+      if (!user) {
+        return sendJson(res, 401, { ok: false, code: "UNAUTHORIZED", message: "Войдите в аккаунт на сайте для скачивания лаунчера" });
+      }
+      const access = store.resolveAccess(user);
+      if (!access.active) {
+        return sendJson(res, 403, { ok: false, code: "SUBSCRIPTION_EXPIRED", message: "Нужна активная подписка или пробный период" });
+      }
+      const slot = selectReleaseSlot("launcher", access.beta);
+      store.logEvent("download_launcher", `Скачивание лаунчера (${slot?.version || "?"}) для UID ${user.uid}`, {
+        uid: user.uid,
+      });
+      store.save();
+      return serveDownloadSlot(req, res, slot, "NexonLauncher.exe");
+    }
+
+    // ───────────────────────── ADMIN API (KEY-ONLY ACCESS) ─────────────────────────
+    if (method === "POST" && pathname === "/api/admin/login") {
+      const body = await readJsonBody(req);
+      if (rateLimited(req, "adminlogin", 6)) {
+        return sendJson(res, 429, { ok: false, message: "Слишком много попыток. Подождите 10 минут." });
+      }
+      const keyInput = String(body.key || body.password || "").trim();
+      const a = Buffer.from(keyInput);
+      const b = Buffer.from(ADMIN_KEY);
+      if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+        return sendJson(res, 401, { ok: false, message: "Неверный админ-ключ" });
+      }
+      const token = signToken({ kind: "admin" }, SESSION_SECRET, 60 * 60 * 12);
+      return sendJson(
+        res,
+        200,
+        { ok: true },
+        { "Set-Cookie": makeCookie("nxn_admin", token, 60 * 60 * 12) }
+      );
+    }
+
+    if (pathname.startsWith("/api/admin/")) {
+      if (!isAdminAuthorized(req)) {
+        return sendJson(res, 401, { ok: false, code: "ADMIN_UNAUTHORIZED", message: "Требуется вход администратора" });
+      }
+
+      if (method === "GET" && pathname === "/api/admin/overview") {
+        const users = store.state.users.map((u) => store.serializeUser(u));
+        const activeSubs = users.filter((u) => u.access.active && !u.access.isTrial).length;
+        const boundHwids = users.filter((u) => u.hwidBound).length;
+        return sendJson(res, 200, {
+          ok: true,
+          stats: {
+            totalUsers: users.length,
+            activeSubscriptions: activeSubs,
+            boundHwids,
+            totalKeys: store.state.keys.length,
+            unusedKeys: store.state.keys.filter((k) => !k.usedByUid).length,
+            pendingPurchases: store.state.purchases.filter((p) => p.status === "pending").length,
+            openTickets: store.state.tickets.filter((t) => t.status === "open").length,
+          },
+          settings: store.state.settings,
+          users,
+          keys: store.state.keys,
+          releases: store.state.releases,
+          changelog: store.state.changelog,
+          purchases: store.state.purchases,
+          tickets: store.state.tickets,
+          events: store.state.events.slice(0, 120),
+          publicUrl: getPublicBaseUrl(req),
+        });
+      }
+
+      if (method === "GET" && pathname === "/api/admin/backup") {
+        const safeDump = JSON.stringify(store.state, null, 2);
+        res.writeHead(200, {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": `attachment; filename="nexson-backup-${Date.now()}.json"`,
+        });
+        res.end(safeDump);
+        return;
+      }
+
+      if (method === "POST" && pathname === "/api/admin/settings") {
+        const body = await readJsonBody(req);
+        const betaPrice = Number(body.betaPriceRub);
+        store.state.settings.betaPriceRub = Number.isFinite(betaPrice) && betaPrice >= 0 ? Math.round(betaPrice) : 0;
+        store.logEvent("settings", `Обновлена цена Beta: ${store.state.settings.betaPriceRub} ₽`);
+        store.save();
+        return sendJson(res, 200, { ok: true, settings: store.state.settings });
+      }
+
+      const subMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/subscription$/);
+      if (method === "POST" && subMatch) {
+        const user = store.findUserById(subMatch[1]);
+        if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
+        const body = await readJsonBody(req);
+        if (body.revoke) {
+          user.subscription = { plan: "none", lifetime: false, expiresAt: null, beta: false, updatedAt: new Date().toISOString() };
+          store.logEvent("sub_revoke", `Отозвана подписка у UID ${user.uid} (${user.username})`, { uid: user.uid });
+        } else {
+          store.applySubscriptionToUser(user, {
+            plan: body.plan || "private",
+            days: Number(body.days || 0),
+            hours: Number(body.hours || 0),
+            lifetime: Boolean(body.lifetime),
+            beta: typeof body.beta === "boolean" ? body.beta : undefined,
+          });
+          store.logEvent("sub_grant", `Обновлена подписка для UID ${user.uid} (${user.username})`, { uid: user.uid });
+        }
+        store.save();
+        return sendJson(res, 200, { ok: true, user: store.serializeUser(user) });
+      }
+
+      const roleMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/role$/);
+      if (method === "POST" && roleMatch) {
+        const user = store.findUserById(roleMatch[1]);
+        if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
+        if (user.uid === 1) return sendJson(res, 400, { ok: false, message: "Нельзя изменить роль владельца UID 1" });
+        const body = await readJsonBody(req);
+        user.role = body.role === "support" ? "support" : "user";
+        store.logEvent("role", `Роль UID ${user.uid} изменена на ${user.role}`, { uid: user.uid });
+        store.save();
+        return sendJson(res, 200, { ok: true, user: store.serializeUser(user) });
+      }
+
+      const hwidMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/reset-hwid$/);
+      if (method === "POST" && hwidMatch) {
+        const user = store.findUserById(hwidMatch[1]);
+        if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
+        user.hwid = null;
+        user.hwidBoundAt = null;
+        store.logEvent("hwid_reset", `Сброшен HWID для UID ${user.uid} (${user.username})`, { uid: user.uid });
+        store.save();
+        return sendJson(res, 200, { ok: true, user: store.serializeUser(user) });
+      }
+
+      const banMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/ban$/);
+      if (method === "POST" && banMatch) {
+        const user = store.findUserById(banMatch[1]);
+        if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
+        if (user.uid === 1) return sendJson(res, 400, { ok: false, message: "Нельзя заблокировать владельца UID 1" });
+        const body = await readJsonBody(req);
+        user.banned = Boolean(body.banned);
+        user.banReason = user.banned ? String(body.reason || "Нарушение правил").slice(0, 200) : "";
+        store.logEvent(user.banned ? "ban" : "unban", `${user.banned ? "Бан" : "Разбан"} UID ${user.uid} (${user.username})`, {
+          uid: user.uid,
+        });
+        store.save();
+        return sendJson(res, 200, { ok: true, user: store.serializeUser(user) });
+      }
+
+      if (method === "POST" && pathname === "/api/admin/keys/generate") {
+        const body = await readJsonBody(req);
+        const count = Math.max(1, Math.min(50, Number(body.count || 1)));
+        const plan = ["admin", "private", "user"].includes(body.plan) ? body.plan : "private";
+        const lifetime = Boolean(body.lifetime);
+        const days = lifetime ? null : Math.max(1, Number(body.days || 30));
+        const beta = Boolean(body.beta || plan === "admin");
+        const note = String(body.note || "").trim().slice(0, 100);
+        const created = [];
+        for (let i = 0; i < count; i++) {
+          const k = {
+            code: generateKeyCode(),
+            plan,
+            days,
+            lifetime,
+            beta,
+            note,
+            usedByUid: null,
+            usedByUsername: null,
+            usedAt: null,
+            createdAt: new Date().toISOString(),
+          };
+          store.state.keys.unshift(k);
+          created.push(k);
+        }
+        store.logEvent("keys_gen", `Сгенерировано ключей: ${count} (${getPlanLabel(plan)})`, { count, plan });
+        store.save();
+        return sendJson(res, 201, { ok: true, keys: created });
+      }
+
+      const keyDelMatch = pathname.match(/^\/api\/admin\/keys\/([^/]+)$/);
+      if (method === "DELETE" && keyDelMatch) {
+        const code = decodeURIComponent(keyDelMatch[1]);
+        store.state.keys = store.state.keys.filter((k) => k.code !== code);
+        store.save();
+        return sendJson(res, 200, { ok: true });
+      }
+
+      const pwMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/password$/);
+      if (method === "POST" && pwMatch) {
+        const user = store.findUserById(pwMatch[1]);
+        if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
+        const body = await readJsonBody(req);
+        const pw = String(body.password || "");
+        if (pw.length < 6) return sendJson(res, 400, { ok: false, message: "Пароль не короче 6 символов" });
+        user.passwordHash = hashPassword(pw);
+        store.logEvent("password_reset", `Админ сбросил пароль UID ${user.uid} (${user.username})`, { uid: user.uid });
+        store.save();
+        return sendJson(res, 200, { ok: true });
+      }
+
+      const userDelMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)$/);
+      if (method === "DELETE" && userDelMatch) {
+        const user = store.findUserById(userDelMatch[1]);
+        if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
+        if (user.uid === 1) return sendJson(res, 400, { ok: false, message: "Нельзя удалить владельца UID 1" });
+        store.state.users = store.state.users.filter((u) => u.id !== user.id);
+        store.logEvent("user_delete", `Удалён аккаунт UID ${user.uid} (${user.username})`, { uid: user.uid });
+        store.save();
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (method === "POST" && pathname === "/api/admin/plans") {
+        const body = await readJsonBody(req);
+        for (const upd of Array.isArray(body.plans) ? body.plans : []) {
+          const plan = store.state.settings.plans.find((p) => p.id === upd.id);
+          const price = Math.round(Number(upd.priceRub));
+          if (plan && Number.isFinite(price) && price >= 0) plan.priceRub = price;
+        }
+        store.logEvent("plans", "Обновлены цены тарифов");
+        store.save();
+        return sendJson(res, 200, { ok: true, settings: store.state.settings });
+      }
+
+      const relDelMatch = pathname.match(/^\/api\/admin\/releases\/([a-z_]+)$/);
+      if (method === "DELETE" && relDelMatch) {
+        const slotKey = relDelMatch[1];
+        const rel = store.state.releases[slotKey];
+        if (!rel) return sendJson(res, 404, { ok: false, message: "Слот пуст" });
+        if (rel.fileName) fs.rm(path.join(store.uploadsDir, path.basename(rel.fileName)), { force: true }, () => {});
+        store.state.releases[slotKey] = null;
+        store.logEvent("release_delete", `Снят с публикации слот ${slotKey} v${rel.version}`, { slotKey });
+        store.save();
+        return sendJson(res, 200, { ok: true });
+      }
+
+      const clogDelMatch = pathname.match(/^\/api\/admin\/changelog\/([^/]+)$/);
+      if (method === "DELETE" && clogDelMatch) {
+        const before = store.state.changelog.length;
+        store.state.changelog = store.state.changelog.filter((c) => c.id !== clogDelMatch[1]);
+        if (store.state.changelog.length === before) return sendJson(res, 404, { ok: false, message: "Запись не найдена" });
+        store.logEvent("changelog_delete", "Удалена запись из истории обновлений");
+        store.save();
+        return sendJson(res, 200, { ok: true });
+      }
+
+      if (method === "POST" && pathname === "/api/admin/restore") {
+        const body = await readJsonBody(req, 30 * 1024 * 1024);
+        const snap = body.snapshot;
+        if (!body.confirm || !snap || !Array.isArray(snap.users) || !snap.users.some((u) => u.uid === 1)) {
+          return sendJson(res, 400, { ok: false, message: "Некорректный бэкап (нужен JSON из «Скачать JSON» и подтверждение)" });
+        }
+        store.state = { ...store._defaultState(), ...snap };
+        store.logEvent("restore", "База восстановлена из бэкапа");
+        store.save();
+        return sendJson(res, 200, { ok: true, users: store.state.users.length });
+      }
+
+      const purchaseResolveMatch = pathname.match(/^\/api\/admin\/purchases\/([^/]+)\/resolve$/);
+      if (method === "POST" && purchaseResolveMatch) {
+        const purchase = store.state.purchases.find((p) => p.id === purchaseResolveMatch[1]);
+        if (!purchase) return sendJson(res, 404, { ok: false, message: "Заявка не найдена" });
+        const body = await readJsonBody(req);
+        const approve = Boolean(body.approve);
+        purchase.status = approve ? "approved" : "rejected";
+        purchase.resolvedAt = new Date().toISOString();
+
+        if (approve) {
+          const user = store.findUserById(purchase.userId);
+          if (user) {
+            if (purchase.betaOnly) {
+              store.applySubscriptionToUser(user, { beta: true });
+            } else {
+              const plan = store.state.settings.plans.find((p) => p.id === purchase.planId);
+              if (plan) {
+                store.applySubscriptionToUser(user, {
+                  plan: plan.plan,
+                  days: plan.days || 0,
+                  lifetime: Boolean(plan.lifetime),
+                  beta: purchase.includeBeta ? true : undefined,
+                });
+              }
+            }
+          }
+          store.logEvent("purchase_ok", `Подтверждена заявка #${purchase.id} (UID ${purchase.uid})`);
+        } else {
+          store.logEvent("purchase_reject", `Отклонена заявка #${purchase.id} (UID ${purchase.uid})`);
+        }
+        store.save();
+        return sendJson(res, 200, { ok: true, purchase });
+      }
+
+      // Publish release by external direct URL (supports up to 3 GB via GitHub Releases / R2 / CDN)
+      if (method === "POST" && pathname === "/api/admin/releases/url") {
+        const body = await readJsonBody(req);
+        const slotKey = String(body.slot || "");
+        if (!["client_stable", "client_beta", "launcher_stable", "launcher_beta", "heavy_resources"].includes(slotKey)) {
+          return sendJson(res, 400, { ok: false, message: "Некорректный слот релиза" });
+        }
+        const version = String(body.version || "").trim();
+        const externalUrl = String(body.externalUrl || "").trim();
+        const sha256 = String(body.sha256 || "").trim();
+        const changelog = String(body.changelog || "").trim();
+        if (!version || !/^https?:\/\/.+/.test(externalUrl)) {
+          return sendJson(res, 400, { ok: false, message: "Укажите версию и корректный URL (https://...)" });
+        }
+        const kind = slotKey.startsWith("launcher") ? "launcher" : "client";
+        const isBeta = slotKey.endsWith("beta");
+        const entry = {
+          id: crypto.randomUUID(),
+          slot: slotKey,
+          kind,
+          version,
+          beta: isBeta,
+          externalUrl,
+          fileName: null,
+          originalName: body.originalName || (slotKey === "heavy_resources" ? "nexon-client-release.zip" : null),
+          sha256,
+          size: Number(body.size || 0),
+          files: [],
+          changelog,
+          publishedAt: new Date().toISOString(),
+        };
+        store.state.releases[slotKey] = entry;
+        if (slotKey !== "heavy_resources") {
+          store.state.changelog.unshift({
+            id: entry.id,
+            kind,
+            version,
+            channel: isBeta ? "beta" : "stable",
+            beta: isBeta,
+            date: entry.publishedAt,
+            changes: changelog
+              .split(/\r?\n/)
+              .map((s) => s.replace(/^[-•*]\s*/, "").trim())
+              .filter(Boolean),
+          });
+        }
+        store.logEvent("release_publish", `Опубликован релиз ${slotKey} v${version} (ссылка)`, { version, slotKey });
+        store.save();
+        return sendJson(res, 200, { ok: true, release: entry });
+      }
+
+      // Streaming direct upload for heavy 300MB+ archive / resource JAR (zero RAM bloat!)
+      if (method === "POST" && pathname === "/api/admin/releases/upload-heavy") {
+        const version = (url.searchParams.get("version") || "").trim();
+        const note = decodeURIComponent(url.searchParams.get("note") || "");
+        const origRaw = decodeURIComponent(url.searchParams.get("name") || "nexon-client-release.zip");
+        const origClean = path.basename(origRaw).replace(/[^a-zA-Z0-9._-]/g, "_") || "nexon-client-release.zip";
+        if (!version) return sendJson(res, 400, { ok: false, message: "Укажите версию тяжёлого архива" });
+
+        const ext = path.extname(origClean).toLowerCase() || ".zip";
+        if (ext !== ".zip" && ext !== ".jar") {
+          return sendJson(res, 400, { ok: false, message: "Для тяжёлого архива поддерживаются файлы .zip или .jar" });
+        }
+
+        const fileName = `heavy_resources-${Date.now()}${ext}`;
+        const destPath = path.join(store.uploadsDir, fileName);
+        const { size, sha256 } = await streamRequestToFile(req, destPath, MAX_HEAVY_BYTES);
+        if (!size) {
+          fs.rm(destPath, { force: true }, () => {});
+          return sendJson(res, 400, { ok: false, message: "Файл пустой" });
+        }
+
+        // Remove previous local heavy file to save disk space
+        const prev = store.state.releases.heavy_resources;
+        if (prev?.fileName && prev.fileName !== fileName) {
+          fs.rm(path.join(store.uploadsDir, path.basename(prev.fileName)), { force: true }, () => {});
+        }
+
+        const entry = {
+          id: crypto.randomUUID(),
+          slot: "heavy_resources",
+          kind: "heavy",
+          version,
+          beta: false,
+          externalUrl: null,
+          fileName,
+          originalName: origClean,
+          sha256,
+          size,
+          files: [],
+          changelog: note,
+          publishedAt: new Date().toISOString(),
+        };
+        store.state.releases.heavy_resources = entry;
+        store.logEvent(
+          "heavy_upload",
+          `Загружен тяжёлый архив v${version} (${origClean}, ${(size / 1048576).toFixed(1)} МБ)`,
+          { version, size }
+        );
+        store.save();
+        return sendJson(res, 200, { ok: true, release: entry });
+      }
+
+      // Publish release by direct binary upload (computes SHA-256 & parses ZIP Central Directory)
+      if (method === "POST" && pathname === "/api/admin/releases/upload") {
+        const slotKey = url.searchParams.get("slot") || "";
+        const version = (url.searchParams.get("version") || "").trim();
+        const changelog = decodeURIComponent(url.searchParams.get("changelog") || "");
+        if (!["client_stable", "client_beta", "launcher_stable", "launcher_beta"].includes(slotKey)) {
+          return sendJson(res, 400, { ok: false, message: "Некорректный слот релиза" });
+        }
+        if (!version) return sendJson(res, 400, { ok: false, message: "Укажите версию" });
+
+        const buf = await readRawBuffer(req, MAX_UPLOAD_BYTES);
+        if (!buf.length) return sendJson(res, 400, { ok: false, message: "Файл пустой" });
+
+        const kind = slotKey.startsWith("client") ? "client" : "launcher";
+        const isBeta = slotKey.endsWith("beta");
+        let sha256 = crypto.createHash("sha256").update(buf).digest("hex");
+        let files = [];
+
+        if (kind === "client") {
+          const info = inspectZipBuffer(buf);
+          if (!info.validZip) {
+            return sendJson(res, 400, { ok: false, message: "Файл не является корректным ZIP-архивом" });
+          }
+          if (info.hasSourcesJar) {
+            return sendJson(res, 400, {
+              ok: false,
+              message: "Архив содержит -sources.jar или исходники! Исключите их перед публикацией.",
+            });
+          }
+          sha256 = info.sha256;
+          files = info.files;
+        }
+
+        const ext = kind === "client" ? ".zip" : ".exe";
+        const fileName = `${slotKey}-${Date.now()}${ext}`;
+        fs.writeFileSync(path.join(store.uploadsDir, fileName), buf);
+
+        const entry = {
+          id: crypto.randomUUID(),
+          slot: slotKey,
+          kind,
+          version,
+          beta: isBeta,
+          externalUrl: null,
+          fileName,
+          sha256,
+          size: buf.length,
+          files,
+          changelog,
+          publishedAt: new Date().toISOString(),
+        };
+        store.state.releases[slotKey] = entry;
+        store.state.changelog.unshift({
+          id: entry.id,
+          kind,
+          version,
+          channel: isBeta ? "beta" : "stable",
+          beta: isBeta,
+          date: entry.publishedAt,
+          changes: changelog
+            .split(/\r?\n/)
+            .map((s) => s.replace(/^[-•*]\s*/, "").trim())
+            .filter(Boolean),
+        });
+        store.logEvent("release_publish", `Загружен релиз ${slotKey} v${version} (${(buf.length / 1048576).toFixed(2)} МБ)`, {
+          version,
+          slotKey,
+          filesCount: files.length,
+        });
+        store.save();
+        return sendJson(res, 200, { ok: true, release: entry });
+      }
+    }
+
+    // ───────────────────────── STATIC FILES & SPA FALLBACK ─────────────────────────
+    let staticRel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    let fullPath = path.join(PUBLIC_DIR, staticRel);
+    if (!fullPath.startsWith(PUBLIC_DIR) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
+      fullPath = path.join(PUBLIC_DIR, "index.html");
+    }
+    const ext = path.extname(fullPath).toLowerCase();
+    res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+    fs.createReadStream(fullPath).pipe(res);
+  } catch (err) {
+    if (err?.message === "BODY_TOO_LARGE" || err?.message === "FILE_TOO_LARGE") {
+      return sendJson(res, 413, { ok: false, message: "Файл слишком большой. Используйте режим «Прямая ссылка (до 3 ГБ)»." });
+    }
+    if (err?.message === "INVALID_JSON") {
+      return sendJson(res, 400, { ok: false, message: "Некорректный JSON в запросе" });
+    }
+    console.error("[NexsonPortal]", err);
+    return sendJson(res, 500, { ok: false, message: "Внутренняя ошибка сервера" });
+  }
+});
+
+server.listen(PORT, () => {
+  console.log(`\n  Nexson Portal запущен: http://localhost:${PORT}`);
+  console.log(`  Владелец UID 1: ${process.env.OWNER_USERNAME || "lplazpp74"} / ${process.env.OWNER_PASSWORD || "nexson1234"}`);
+  console.log(`  Админ-ключ (/admin): ${ADMIN_KEY}\n`);
+});

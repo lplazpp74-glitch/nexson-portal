@@ -1,0 +1,20 @@
+services:
+  - type: web
+    name: nexson-portal
+    runtime: node
+    plan: free
+    buildCommand: ""
+    startCommand: "node server.mjs"
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ADMIN_KEY
+        generateValue: true
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: OWNER_USERNAME
+        value: lplazpp74
+      - key: OWNER_EMAIL
+        value: admin@nexson.local
+      - key: OWNER_PASSWORD
+        generateValue: true

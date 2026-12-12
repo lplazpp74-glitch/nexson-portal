@@ -1,0 +1,13 @@
+{
+  "name": "nexson-portal",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Official portal, account subscription backend, and launcher API for Nexson Client (Minecraft 1.21.11 Fabric)",
+  "scripts": {
+    "start": "node server.mjs",
+    "dev": "node --watch server.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
