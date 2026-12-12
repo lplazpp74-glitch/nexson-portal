@@ -141,6 +141,10 @@ async function refreshCore() {
 }
 
 // ───────────────────────── HOME PAGE ─────────────────────────
+let landscape = "sky";
+try { if (localStorage.getItem("nexson-scene") === "dusk") landscape = "dusk"; } catch {}
+const sceneLabel = () => landscape === "sky" ? "Кристалл" : "Сумерки";
+
 function renderHome() {
   const s = state.summary || {
     clientVersion: null,
@@ -155,24 +159,27 @@ function renderHome() {
 
   return `
     <div class="page-view">
-      <section class="hero">
-        <div>
+      <section class="hero" data-scene="${landscape}">
+        <div class="landscape" aria-hidden="true"><div class="shoot"></div></div>
+        <div class="intro">
           <span class="edition"><i></i> MINECRAFT 1.21.11 <b>✦</b> FABRIC</span>
-          <h1>Nexson<span> Client</span></h1>
-          <p class="hero-sub">Настрой интерфейс, сохрани свой стиль игры в облаке и собирай друзей на одном сервере.</p>
+          <h1>Nexson<span>Client</span></h1>
+          <p class="hero-sub">Собери свой HUD, сохрани настройки в облаке и пригласи друзей в игру.</p>
           <div class="row" style="gap:10px">
             ${
               canDownload
                 ? `<a href="/download/launcher.exe" class="btn btn-primary">Скачать лаунчер (.exe)</a>`
-                : `<a href="${user ? "/profile" : "/register"}" data-link class="btn btn-primary">${user ? "Личный кабинет" : "Попробовать бесплатно ↗"}</a>`
+                : `<a href="${user ? "/profile" : "/register"}" data-link class="btn btn-primary">${user ? "Личный кабинет" : "Играть бесплатно ↗"}</a>`
             }
-            <a href="#pricing" class="btn">Смотреть тарифы</a>
+            <a href="#pricing" class="btn">Тарифы</a>
             ${user?.role === "owner" ? `<a href="/admin" data-link class="btn btn-ok">Выложить обновление</a>` : ""}
           </div>
+          <div class="trial">${!user ? "2 часа бесплатно после регистрации" : "Версия клиента · "+esc(s.clientVersion || "—")}</div>
         </div>
-
-        <div aria-hidden="true" class="shoot"></div>
-        <div class="scene-tag">✦ &nbsp; NEXSON &nbsp; / &nbsp; ${s.clientVersion ? "V" + esc(s.clientVersion) : "FABRIC"}</div>
+        <button type="button" class="scene-switch" aria-label="Сменить пейзаж" title="Сменить пейзаж">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="4" width="20" height="16" rx="4"/><circle cx="8" cy="10" r="2"/><path d="m3 17 5-3 3 2 5-6 6 6"/></svg>
+          <span aria-live="polite">${sceneLabel()}</span> <b>⇄</b>
+        </button>
       </section>
       <section class="section">
         <div class="section-head">
@@ -184,7 +191,7 @@ function renderHome() {
         <div class="grid-4 features">
           ${[
             ["M3 4h18v16H3z M3 10h18 M10 10v10","Свой интерфейс","Расставь элементы HUD и подбери цвета под свой стиль."],
-            ["M3 18a10 10 0 1 1 18 0 M12 14l5-6 M10 16a2 2 0 1 0 4 0a2 2 0 1 0-4 0","Оптимизация","Выбери один из пяти режимов графики под мощность ПК."],
+            ["M3 18a10 10 0 1 1 18 0 M12 14l5-6 M10 16a2 2 0 1 0 4 0a2 2 0 1 0-4 0","Оптимизация","Подбери режим графики под мощность своего ПК."],
             ["M7 18H6a5 5 0 0 1 0-10 7 7 0 0 1 13 2 4 4 0 0 1 0 8h-2 M12 21V12m-4 4 4-4 4 4","Облако","Переноси конфиги между игрой и лаунчером по одному UID."],
             ["M4 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2 M10 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M17 4q6 3 0 6 M18 14q4 1 3 6","Друзья","Зови друзей на сервер и отмечай места для группы."]
           ].map(([d,title,description])=>`<article class="card card-hover"><div class="icon-box"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg></div><strong>${title}</strong><p>${description}</p></article>`).join("")}
@@ -1090,6 +1097,12 @@ async function render() {
 }
 
 function bindDynamicEvents() {
+  root.querySelector(".scene-switch")?.addEventListener("click", e => {
+    landscape = landscape === "sky" ? "dusk" : "sky";
+    root.querySelector(".hero").dataset.scene = landscape;
+    e.currentTarget.querySelector("span").textContent = sceneLabel();
+    try { localStorage.setItem("nexson-scene",landscape); } catch {}
+  });
   document.getElementById("privacy")?.addEventListener("submit", async e=>{
     e.preventDefault();
     const form = new FormData(e.target);
