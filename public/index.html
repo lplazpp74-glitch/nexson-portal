@@ -11,6 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/chrome.css" />
 </head>
 <body>
   <div class="void-grid" aria-hidden="true"></div>
@@ -30,6 +31,7 @@
         <a href="/" data-link data-route="/">Главная</a>
         <a href="/changelog" data-link data-route="/changelog">Обновления</a>
         <a href="/support" data-link data-route="/support">Поддержка</a>
+        <a href="/community" data-link data-route="/community" id="navCommunity" class="hidden">Сообщество</a>
         <a href="/admin" data-link data-route="/admin" id="navAdmin" class="hidden">Админ-панель</a>
       </nav>
 
@@ -49,9 +51,11 @@
         <a href="/scripts" data-link>Скрипты</a>
         <a href="/changelog" data-link>Обновления</a>
         <a href="/support" data-link>Поддержка</a>
+        <a href="/community" data-link data-route="/community" id="navCommunity" class="hidden">Сообщество</a>
         <a href="/admin" data-link>Владельцу</a>
       </div>
     </div>
+    <div class="signature" aria-hidden="true">NEXSON</div>
   </footer>
 
   <div id="toastStack" class="toast-stack" aria-live="polite"></div>

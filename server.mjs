@@ -1,3 +1,4 @@
+import { community } from "./lib/community.mjs";
 import { social, friends } from "./lib/social.mjs";
 import http from "node:http";
 import fs from "node:fs";
@@ -35,7 +36,8 @@ if (fs.existsSync(envFile)) {
 }
 
 const PORT = Number(process.env.PORT || 3000);
-const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(48).toString("hex");
+let SESSION_SECRET = process.env.SESSION_SECRET;
+const DEVICE_TTL = 90 * 24 * 3600;
 const ADMIN_KEY = process.env.ADMIN_KEY || process.env.ADMIN_PASSWORD || crypto.randomBytes(32).toString("hex");
 const PUBLIC_DIR = path.join(__dirname, "public");
 const DATA_DIR = path.join(__dirname, "data");
@@ -502,12 +504,12 @@ const server = http.createServer(async (req, res) => {
       });
       await store.save();
 
-      const token = signToken({ kind: "web", sub: user.id, uid: user.uid }, SESSION_SECRET);
+      const token = signToken({ kind: "web", sub: user.id, uid: user.uid }, SESSION_SECRET, DEVICE_TTL);
       return sendJson(
         res,
         201,
         { ok: true, user: store.serializeUser(user, false) },
-        { "Set-Cookie": makeCookie("nxn_web", token, 60 * 60 * 24 * 14) }
+        { "Set-Cookie": makeCookie("nxn_web", token, DEVICE_TTL) }
       );
     }
 
@@ -525,12 +527,12 @@ const server = http.createServer(async (req, res) => {
       if (user.banned) {
         return sendJson(res, 403, { ok: false, message: user.banReason || "Аккаунт заблокирован" });
       }
-      const token = signToken({ kind: "web", sub: user.id, uid: user.uid }, SESSION_SECRET);
+      const token = signToken({ kind: "web", sub: user.id, uid: user.uid }, SESSION_SECRET, DEVICE_TTL);
       return sendJson(
         res,
         200,
         { ok: true, user: store.serializeUser(user) },
-        { "Set-Cookie": makeCookie("nxn_web", token, 60 * 60 * 24 * 14) }
+        { "Set-Cookie": makeCookie("nxn_web", token, DEVICE_TTL) }
       );
     }
 
@@ -735,6 +737,23 @@ const server = http.createServer(async (req, res) => {
         await store.save();
         return sendJson(res, 200, { ok: true });
       }
+    }
+
+    if (pathname.startsWith("/api/community/") || pathname.startsWith("/v1/community/")) {
+      const launcher = pathname.startsWith("/v1/");
+      const inbox = /\/community\/(inbox|ack)$/.test(pathname);
+      const user = launcher ? getLauncherSession(req)?.user : getWebUser(req);
+      if (!user || user.banned || launcher!==inbox || (launcher && !store.resolveAccess(user).active))
+        return sendJson(res,401,{ok:false,message:"Требуется вход в аккаунт"});
+      if (method==="POST" && !launcher) {
+        if (!req.headers["content-type"]?.startsWith("application/json") ||
+            (req.headers.origin && new URL(req.headers.origin).host!==req.headers.host))
+          return sendJson(res,403,{ok:false,message:"Откройте портал напрямую"});
+        if (rateLimited(req,"community-"+user.uid,40,60000))
+          return sendJson(res,429,{ok:false,message:"Подождите минуту"});
+      }
+      const body=method==="GET" ? {} : await readJsonBody(req,500000);
+      return await community(store,user,method,url,body||{},(status,data)=>sendJson(res,status,data));
     }
 
     if (pathname.startsWith("/v1/")) {
@@ -943,7 +962,7 @@ const server = http.createServer(async (req, res) => {
       const sessionToken = signToken(
         { kind: "launcher", sub: user.id, uid: user.uid, hwid: check.hwid },
         SESSION_SECRET,
-        60 * 60 * 24 * 30
+        DEVICE_TTL
       );
       store.logEvent("launcher_login", `Вход в лаунчер: UID ${user.uid} (${user.username})`, {
         uid: user.uid,
@@ -1028,7 +1047,7 @@ const server = http.createServer(async (req, res) => {
       const sessionToken = signToken(
         { kind: "launcher", sub: user.id, uid: user.uid, hwid: entry.hwid },
         SESSION_SECRET,
-        60 * 60 * 24 * 30
+        DEVICE_TTL
       );
       return sendJson(res, 200, buildLauncherProfilePayload(user, sessionToken, req));
     }
@@ -1585,6 +1604,19 @@ const server = http.createServer(async (req, res) => {
 });
 
 await store.init();
+// Keep the fallback signing key separate from exported portal backups.
+if (!SESSION_SECRET) {
+  const fresh = crypto.randomBytes(48).toString("hex");
+  if (store.pgPool) {
+    await store.pgPool.query("INSERT INTO nexson_portal_state(id,data) VALUES ('session-key',to_jsonb($1::text)) ON CONFLICT DO NOTHING",[fresh]);
+    SESSION_SECRET = (await store.pgPool.query("SELECT data FROM nexson_portal_state WHERE id='session-key'")).rows[0].data;
+  } else {
+    const file = path.join(DATA_DIR, ".session-key");
+    if (!fs.existsSync(file)) fs.writeFileSync(file, fresh, {mode:0o600,flag:"wx"});
+    SESSION_SECRET = fs.readFileSync(file,"utf8").trim();
+  }
+  if (!SESSION_SECRET) throw Error("Session signing key unavailable");
+}
 // Verify each distinct stored build once on boot, before advertising it.
 const checked = new Map();
 for (const slot of Object.values(store.state.releases)) {

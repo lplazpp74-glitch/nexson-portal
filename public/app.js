@@ -1,3 +1,4 @@
+import { communityPage, bindCommunity } from "./community.js";
 const state = {
   summary: null,
   me: null,
@@ -110,6 +111,7 @@ function renderHeader() {
   });
 
   const me = state.me;
+  document.getElementById("navCommunity").classList.toggle("hidden", !me?.authenticated);
   navAdmin.classList.toggle("hidden", !(me && (me.isAdmin || me.user?.role === "owner")));
 
   if (me && me.authenticated && me.user) {
@@ -358,7 +360,7 @@ function renderRegisterPage() {
         <h2 class="title-chrome" style="margin:0 0 6px;font-size:26px">Регистрация</h2>
         <p class="small muted" style="margin:0 0 18px">Сразу откроется пробный период на 2 часа.</p>
         <form id="registerForm">
-          <div class="field"><label>Логин (ник)</label><input class="input" name="username" required pattern="[A-Za-z0-9_]{3,20}" placeholder="PlayerName" /></div>
+          <div class="field"><label>Логин для сайта и лаунчера</label><input class="input" name="username" required pattern="[A-Za-z0-9_]{3,20}" autocomplete="username" placeholder="Придумайте логин" /></div>
           <div class="field"><label>Email</label><input class="input" type="email" name="email" required placeholder="you@example.com" /></div>
           <div class="field"><label>Пароль (от 6 символов)</label><input class="input" type="password" name="password" required minlength="6" /></div>
           <button class="btn btn-primary" style="width:100%" type="submit">Создать аккаунт</button>
@@ -1109,6 +1111,7 @@ async function render(opts = {}) {
   const r = state.route;
   let html = "";
   if (r === "/" || r === "") html = renderHome();
+  else if (r === "/community") html = state.me?.authenticated ? communityPage() : renderLoginPage();
   else if (r === "/scripts") html = scriptsPage();
   else if (r.startsWith("/changelog")) html = renderChangelogPage();
   else if (r.startsWith("/login")) html = renderLoginPage();
@@ -1125,6 +1128,7 @@ async function render(opts = {}) {
     root.innerHTML = html;
     root.dataset.route = r;
     bindDynamicEvents();
+    if (root.querySelector("#hub")) bindCommunity(root.querySelector("#hub"), api, esc, toast);
     initScrollReveals();
   };
   if (opts.animateRoute && !reducedMotion.matches && document.startViewTransition) {
