@@ -1649,6 +1649,7 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
+await store.init();
 server.listen(PORT, () => {
   console.log(`\n  Nexson Portal запущен: http://localhost:${PORT}`);
   console.log(`  Владелец UID 1: ${process.env.OWNER_USERNAME || "lplazpp74"} / ${process.env.OWNER_PASSWORD || "nexson1234"}`);

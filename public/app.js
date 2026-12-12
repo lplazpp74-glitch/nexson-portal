@@ -766,9 +766,12 @@ async function renderAdminPage() {
   } else if (tab === "users") {
     bodyHtml = `
       <div class="card">
-        <div class="between" style="margin-bottom:14px">
+        <div class="between" style="margin-bottom:14px;gap:10px;flex-wrap:wrap">
           <h3 style="margin:0;font-size:16px">Пользователи и подписки</h3>
-          <input class="input" id="adminUserSearch" placeholder="Поиск по нику, email, UID..." style="max-width:250px" />
+          <div class="row" style="gap:8px">
+            <input class="input" id="adminUserSearch" placeholder="Поиск по нику, email, UID..." style="max-width:250px" />
+            <button class="btn btn-sm" id="adminRefreshUsersBtn" type="button">Обновить</button>
+          </div>
         </div>
         <div class="table-wrap">
           <table>
@@ -1299,7 +1302,23 @@ document.addEventListener("click", async (e) => {
   if (goAdmin) { navigate("/admin", { adminTab: goAdmin.dataset.goAdmin }); return; }
 
   const adminTab = e.target.closest("[data-admin-tab]");
-  if (adminTab) { state.adminTab = adminTab.dataset.adminTab; render(); return; }
+  if (adminTab) {
+    state.adminTab = adminTab.dataset.adminTab;
+    if (state.adminTab === "users") {
+      refreshAdminOverview().then(() => render());
+    } else {
+      render();
+    }
+    return;
+  }
+
+  if (e.target.closest("#adminRefreshUsersBtn")) {
+    refreshAdminOverview().then(() => {
+      toast("Список обновлён", "ok");
+      render();
+    });
+    return;
+  }
 
   const buyBtn = e.target.closest("[data-buy-plan]");
   if (buyBtn) { openPurchaseModal(buyBtn.dataset.buyPlan, false); return; }
