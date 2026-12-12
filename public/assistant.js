@@ -108,23 +108,31 @@ export function mountAssistant(host,uid,{esc,toast,js,open,example}){
       const sysPrompt="Ты Мини-AI клиента Nexson для Minecraft 1.21.11 Fabric. Отвечай живо, понятно и по-русски. Если просят один HUD-виджет — дай блок ```json с полями metric (fps|ping|xyz|time|health), label, color (#hex), side (left|right). Если просят несколько показателей сразу (например пинг и фпс) или скрипт — пиши рабочий код в блоке ```js. Пример JS: events.on('render2d', function(){ render.text('FPS '+client.fps()+' | Ping '+client.ping(), 8, 64, 0xffffffff, 7); });";
       const context=chat.messages.slice(-10).map(m=>({role:m.role,content:m.text+(m.code?"\n"+m.code:"")}));
       let raw="";
-      try{
-        const pRes=await fetch("https://text.pollinations.ai/openai",{
-          method:"POST",
-          headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({model:"openai-fast",messages:[{role:"system",content:sysPrompt},...context],temperature:0.5}),
-          signal:AbortSignal.timeout(18000)
-        });
-        if(pRes.ok){
-          const pData=await pRes.json().catch(()=>({}));
-          raw=String(pData.choices?.[0]?.message?.content||"").trim();
-        }
-      }catch{}
+      let rateMsg="";
+      const res=await fetch("/api/ai/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:context})}).catch(()=>null);
+      const sData=res?await res.json().catch(()=>({})):{};
+      if(res?.ok&&sData.mode==="cloud-llm"&&sData.text){
+        raw=String(sData.text);
+      }else{
+        try{
+          const pRes=await fetch("https://text.pollinations.ai/openai",{
+            method:"POST",
+            headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({model:"openai-fast",messages:[{role:"system",content:sysPrompt},...context],temperature:0.5}),
+            signal:AbortSignal.timeout(18000)
+          });
+          if(pRes.ok){
+            const pData=await pRes.json().catch(()=>({}));
+            raw=String(pData.choices?.[0]?.message?.content||"").trim();
+          }else if(pRes.status===402||pRes.status===429){
+            rateMsg="Лимит бесплатной модели без ключа: 1 ответ в 45 секунд. Подождите ~45 сек и повторите (для безлимита добавьте бесплатный GROQ_API_KEY в Render).";
+          }
+        }catch{}
+      }
       if(!raw){
-        const res=await fetch("/api/ai/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:context})});
-        const data=await res.json().catch(()=>({}));
-        if(!res.ok||!data.text)return finish({text:data.message||"Не удалось получить ответ от нейросети."});
-        raw=String(data.text);
+        if(rateMsg)return finish({text:rateMsg});
+        if(!res?.ok||!sData.text)return finish({text:sData.message||"Не удалось получить ответ от нейросети."});
+        raw=String(sData.text);
       }
       const match=raw.match(/```(js|javascript|json)\s*\n([\s\S]*?)```/i);
       if(!match)return finish({text:raw});
