@@ -1304,19 +1304,12 @@ document.addEventListener("click", async (e) => {
   const adminTab = e.target.closest("[data-admin-tab]");
   if (adminTab) {
     state.adminTab = adminTab.dataset.adminTab;
-    if (state.adminTab === "users") {
-      refreshAdminOverview().then(() => render());
-    } else {
-      render();
-    }
+    render();
     return;
   }
 
   if (e.target.closest("#adminRefreshUsersBtn")) {
-    refreshAdminOverview().then(() => {
-      toast("Список обновлён", "ok");
-      render();
-    });
+    render().then(() => toast("Список обновлён", "ok"));
     return;
   }
 
