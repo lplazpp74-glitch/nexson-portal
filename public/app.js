@@ -98,7 +98,7 @@ function navigate(path, opts = {}) {
   if (changed) history.pushState({}, "", path);
   state.route = window.location.pathname;
   render({ animateRoute: changed }).then(() => {
-    if (location.hash === "#pricing") document.getElementById("pricing")?.scrollIntoView({ behavior: "smooth" });
+    if (location.hash === "#pricing") document.getElementById("pricing")?.scrollIntoView({ behavior: reducedMotion.matches ? "instant" : "smooth" });
     else window.scrollTo({ top: 0, behavior: "instant" });
   });
 }
@@ -141,10 +141,6 @@ async function refreshCore() {
 }
 
 // ───────────────────────── HOME PAGE ─────────────────────────
-let landscape = "sky";
-try { if (localStorage.getItem("nexson-scene") === "dusk") landscape = "dusk"; } catch {}
-const sceneLabel = () => landscape === "sky" ? "Кристалл" : "Сумерки";
-
 function renderHome() {
   const s = state.summary || {
     clientVersion: null,
@@ -159,13 +155,14 @@ function renderHome() {
 
   return `
     <div class="page-view">
-      <section class="hero">
-        <div class="hero-beam" aria-hidden="true"></div>
-        <div class="hero-content stagger">
-          <span class="edition"><i></i> MINECRAFT 1.21.11 · FABRIC</span>
-          <h1>Nexson <span>Client</span></h1>
-          <p class="hero-sub">Чистый чёрный интерфейс, персональная Neura GRU, облачные конфиги и мгновенные обновления через единый лаунчер.</p>
-          <div class="row" style="gap:10px">
+      <div class="journey">
+        <div class="orbit" aria-hidden="true"><img src="/prism.webp" width="1254" height="1254" alt="" fetchpriority="high"/></div>
+        <section class="hero">
+          <div class="coordinates"><span>✦ &nbsp; MINECRAFT &nbsp; / &nbsp; 1.21.11</span><span>FABRIC &nbsp; + &nbsp; ${s.clientVersion ? "V" + esc(s.clientVersion) : "CLIENT"}</span></div>
+          <h1 aria-label="Nexson">NEXSON</h1>
+          <div class="hero-base">
+            <div><h2>Игра на твоих условиях</h2><p>Настрой HUD, сохрани конфиги в облаке<br>и собирай друзей на одном сервере.</p></div>
+            <div class="row">
             ${
               canDownload
                 ? `<a href="/download/launcher.exe" class="btn btn-primary">Скачать лаунчер (.exe)</a>`
@@ -174,44 +171,14 @@ function renderHome() {
             <a href="#pricing" class="btn">Тарифы</a>
             ${user?.role === "owner" ? `<a href="/admin" data-link class="btn btn-ok">Выложить обновление</a>` : ""}
           </div>
-          <div class="hero-metrics">
-            <div class="hero-metric">
-              <strong class="mono">${s.clientVersion ? "v" + esc(s.clientVersion) : "1.21.11"}</strong>
-              <span>КЛИЕНТ</span>
-            </div>
-            <div class="hero-metric">
-              <strong class="mono">${s.launcherVersion ? "v" + esc(s.launcherVersion) : "v2.0"}</strong>
-              <span>ЛАУНЧЕР</span>
-            </div>
-            <div class="hero-metric">
-              <strong>2 часа</strong>
-              <span>БЕСПЛАТНЫЙ ТЕСТ</span>
-            </div>
-            <div class="hero-metric">
-              <strong>Cloud + HWID</strong>
-              <span>ЗАЩИТА И КОНФИГИ</span>
-            </div>
           </div>
-        </div>
-
-        <div class="hero-visual" aria-hidden="true">
-          <div class="obsidian-orb">
-            <div class="orb-ring"></div>
-            <div class="orb-ring r2"></div>
-            <div class="orb-ring r3"></div>
-            <div class="orb-core">
-              <img src="/gem.svg" alt="" />
-            </div>
-          </div>
-        </div>
-
-        <div class="scene-tag">NEXSON NOIR // ${s.clientVersion ? "V" + esc(s.clientVersion) : "FABRIC 1.21.11"}</div>
-      </section>
-      <section class="section reveal">
+          <a class="down" href="#inside" aria-label="Перейти к возможностям">↓</a>
+        </section>
+      <section class="section reveal inside" id="inside">
         <div class="section-head">
           <div>
-            <h2 class="title-chrome">Возможности клиента</h2>
-            <p>Всё собрано под скорость, контроль и плавность на 1.21.11 Fabric</p>
+            <h2 class="title-chrome">Внутри Nexson</h2>
+            <p>Настройки, которыми ты управляешь сам.</p>
           </div>
           <a href="/scripts" data-link class="guide">Скрипты и команды ↗</a>
         </div>
@@ -225,6 +192,7 @@ function renderHome() {
         </div>
       </section>
 
+      </div>
       <section class="section reveal">
         <div class="section-head">
           <div>
@@ -435,7 +403,7 @@ function renderProfilePage() {
 
   return `
     <div class="page-view" style="display:flex;flex-direction:column;gap:16px">
-      <div class="card between">
+      <div class="card between identity">
         <div class="row" style="gap:16px">
           <div class="avatar-wrap">
             <div class="avatar-circle">${u.avatarUrl ? `<img src="${esc(u.avatarUrl)}" alt="" />` : esc(initial)}</div>
@@ -1139,10 +1107,6 @@ async function render(opts = {}) {
   const id = ++renderId;
   renderHeader();
   const r = state.route;
-  if (opts.animateRoute && root.innerHTML) {
-    root.classList.add("page-leaving");
-    await new Promise((res) => setTimeout(res, 110));
-  }
   let html = "";
   if (r === "/" || r === "") html = renderHome();
   else if (r === "/scripts") html = scriptsPage();
@@ -1157,26 +1121,54 @@ async function render(opts = {}) {
 
   if (id !== renderId) return;
   const commitDom = () => {
-    root.classList.remove("page-leaving");
+    if (id !== renderId) return;
     root.innerHTML = html;
     root.dataset.route = r;
     bindDynamicEvents();
     initScrollReveals();
   };
-  if (opts.animateRoute && typeof document.startViewTransition === "function") {
-    document.startViewTransition(commitDom);
+  if (opts.animateRoute && !reducedMotion.matches && document.startViewTransition) {
+    const transition = document.startViewTransition(commitDom);
+    await transition.updateCallbackDone;
   } else {
     commitDom();
   }
 }
 
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let releasePrism = () => {};
+function bindPrism() {
+  releasePrism();
+  const scene = root.querySelector(".journey");
+  if (!scene) return;
+  const gem = scene.querySelector(".orbit");
+  const hero = scene.querySelector(".hero");
+  let frame = 0;
+  function paint() {
+    frame = 0;
+    const rect = scene.getBoundingClientRect();
+    if (rect.bottom < 0 || rect.top > innerHeight) return;
+    const height = hero.offsetHeight;
+    const progress = reducedMotion.matches ? 0 : Math.max(0, Math.min(1, -rect.top / height));
+    const t = progress * progress * (3 - 2 * progress);
+    const compact = innerWidth <= 760;
+    const dx = compact ? 28 : 25;
+    const dy = compact ? height * .63 : rect.height * .5;
+    gem.style.transform = `translate3d(${dx*t}vw,${dy*t}px,0) rotate(${t*112}deg) scale(${1-t*(compact ? .74 : .2)})`;
+    hero.querySelector("h1").style.transform = `translateY(${-progress*70}px) scale(${1+progress*.15})`;
+  }
+  function queue() { if (!frame) frame = requestAnimationFrame(paint); }
+  const controller = new AbortController();
+  const opts = {signal:controller.signal,passive:true};
+  window.addEventListener("scroll",queue,opts);
+  window.addEventListener("resize",queue,opts);
+  reducedMotion.addEventListener("change",queue,opts);
+  releasePrism = () => {controller.abort();cancelAnimationFrame(frame);};
+  queue();
+}
+
 function bindDynamicEvents() {
-  root.querySelector(".scene-switch")?.addEventListener("click", e => {
-    landscape = landscape === "sky" ? "dusk" : "sky";
-    root.querySelector(".hero").dataset.scene = landscape;
-    e.currentTarget.querySelector("span").textContent = sceneLabel();
-    try { localStorage.setItem("nexson-scene",landscape); } catch {}
-  });
+  bindPrism();
   document.getElementById("privacy")?.addEventListener("submit", async e=>{
     e.preventDefault();
     const form = new FormData(e.target);
@@ -1506,14 +1498,6 @@ document.addEventListener("submit", async (e) => {
     } catch (err) { toast(err.message, "err"); }
   }
 });
-
-document.addEventListener("pointermove", (e) => {
-  const card = e.target.closest?.(".card");
-  if (!card) return;
-  const rect = card.getBoundingClientRect();
-  card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
-  card.style.setProperty("--my", `${e.clientY - rect.top}px`);
-}, { passive: true });
 
 window.addEventListener("popstate", () => { state.route = window.location.pathname; render({ animateRoute: true }); });
 
