@@ -1128,7 +1128,7 @@ async function render(opts = {}) {
     root.innerHTML = html;
     root.dataset.route = r;
     bindDynamicEvents();
-    if (root.querySelector("#hub")) bindCommunity(root.querySelector("#hub"), api, esc, toast);
+    if (root.querySelector("#hub")) bindCommunity(root.querySelector("#hub"), api, esc, toast, state.me.user.uid);
     initScrollReveals();
   };
   if (opts.animateRoute && !reducedMotion.matches && document.startViewTransition) {
