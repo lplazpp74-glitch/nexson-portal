@@ -439,31 +439,39 @@ const server = http.createServer(async (req, res) => {
 
       const groqKey = (process.env.GROQ_API_KEY || "").trim();
       const openAiKey = (process.env.OPENAI_API_KEY || "").trim();
-      if (groqKey || openAiKey) {
-        try {
-          const endpoint = groqKey
-            ? "https://api.groq.com/openai/v1/chat/completions"
-            : "https://api.openai.com/v1/chat/completions";
-          const apiKey = groqKey || openAiKey;
-          const model = groqKey ? "llama-3.1-8b-instant" : "gpt-4o-mini";
-          const aiRes = await fetch(endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
-            body: JSON.stringify({
-              model,
-              messages: [{ role: "system", content: sysPrompt }, ...msgs.map((m) => ({ role: m.role === "assistant" ? "assistant" : "user", content: String(m.content || "").slice(0, 1200) }))],
-              max_tokens: 450,
-              temperature: 0.4,
-            }),
-            signal: AbortSignal.timeout(12000),
-          });
-          if (aiRes.ok) {
-            const aiData = await aiRes.json();
-            const reply = aiData.choices?.[0]?.message?.content?.trim();
-            if (reply) return sendJson(res, 200, { ok: true, text: reply, mode: "cloud-llm" });
-          }
-        } catch {}
-      }
+      const chatMessages = [
+        { role: "system", content: sysPrompt },
+        ...msgs.map((m) => ({
+          role: m.role === "assistant" ? "assistant" : "user",
+          content: String(m.content || "").slice(0, 1400),
+        })),
+      ];
+      try {
+        const endpoint = groqKey
+          ? "https://api.groq.com/openai/v1/chat/completions"
+          : openAiKey
+          ? "https://api.openai.com/v1/chat/completions"
+          : "https://text.pollinations.ai/openai";
+        const headers = { "Content-Type": "application/json" };
+        if (groqKey || openAiKey) headers.Authorization = `Bearer ${groqKey || openAiKey}`;
+        const model = groqKey ? "llama-3.1-8b-instant" : openAiKey ? "gpt-4o-mini" : "openai";
+        const aiRes = await fetch(endpoint, {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model,
+            messages: chatMessages,
+            max_tokens: 550,
+            temperature: 0.5,
+          }),
+          signal: AbortSignal.timeout(16000),
+        });
+        if (aiRes.ok) {
+          const aiData = await aiRes.json();
+          const reply = aiData.choices?.[0]?.message?.content?.trim();
+          if (reply) return sendJson(res, 200, { ok: true, text: reply, mode: groqKey || openAiKey ? "cloud-llm" : "pollinations" });
+        }
+      } catch {}
 
       const q = lastUser.toLowerCase();
       let reply = "";
