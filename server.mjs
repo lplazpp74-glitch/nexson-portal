@@ -1,3 +1,4 @@
+import { social, friends } from "./lib/social.mjs";
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
@@ -34,12 +35,11 @@ if (fs.existsSync(envFile)) {
 }
 
 const PORT = Number(process.env.PORT || 3000);
-const SESSION_SECRET = process.env.SESSION_SECRET || "nexson-local-dev-secret-change-in-prod-32c";
-const ADMIN_KEY = process.env.ADMIN_KEY || process.env.ADMIN_PASSWORD || "NXN-ADMIN-7K9P-4X2M";
+const SESSION_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(48).toString("hex");
+const ADMIN_KEY = process.env.ADMIN_KEY || process.env.ADMIN_PASSWORD || crypto.randomBytes(32).toString("hex");
 const PUBLIC_DIR = path.join(__dirname, "public");
 const DATA_DIR = path.join(__dirname, "data");
 const MAX_UPLOAD_BYTES = 120 * 1024 * 1024; // 120 MB for code patches & launcher .exe
-const MAX_HEAVY_BYTES = 700 * 1024 * 1024; // 700 MB streaming upload directly to disk (zero RAM bloat)
 
 const store = new PortalStore(DATA_DIR);
 
@@ -124,47 +124,6 @@ function readRawBuffer(req, limitBytes = MAX_UPLOAD_BYTES) {
     });
     req.on("end", () => resolve(Buffer.concat(chunks)));
     req.on("error", reject);
-  });
-}
-
-function streamRequestToFile(req, destPath, limitBytes) {
-  return new Promise((resolve, reject) => {
-    const hash = crypto.createHash("sha256");
-    const ws = fs.createWriteStream(destPath);
-    let total = 0;
-    let failed = false;
-
-    const abort = (err) => {
-      if (failed) return;
-      failed = true;
-      ws.destroy();
-      fs.rm(destPath, { force: true }, () => {});
-      reject(err);
-    };
-
-    req.on("data", (chunk) => {
-      total += chunk.length;
-      if (total > limitBytes) {
-        req.destroy();
-        abort(new Error("FILE_TOO_LARGE"));
-        return;
-      }
-      hash.update(chunk);
-      if (!ws.write(chunk)) {
-        req.pause();
-        ws.once("drain", () => req.resume());
-      }
-    });
-    req.on("end", () => {
-      if (!failed) ws.end();
-    });
-    req.on("error", abort);
-    ws.on("error", abort);
-    ws.on("finish", () => {
-      if (!failed) {
-        resolve({ size: total, sha256: hash.digest("hex") });
-      }
-    });
   });
 }
 
@@ -355,13 +314,23 @@ function selectReleaseSlot(kind, allowBeta) {
   return null;
 }
 
-function serveDownloadSlot(req, res, slot, fallbackFilename) {
+async function serveDownloadSlot(req, res, slot, fallbackFilename) {
   if (!slot) {
     return sendJson(res, 404, {
       ok: false,
       code: "RELEASE_NOT_PUBLISHED",
       message: "Сборка ещё не опубликована администратором",
     });
+  }
+  if (slot.artifact) {
+    const data = await store.getArtifact(slot.artifact);
+    if (!data) return sendJson(res,503,{ok:false,code:"FILE_MISSING",message:"Ошибка чтения файла релиза"});
+    res.writeHead(200, {
+      "Content-Type":"application/octet-stream", "Content-Length":data.length,
+      "Content-Disposition":`attachment; filename="${fallbackFilename}"`,
+      "Cache-Control":"private, no-store", "X-Content-Type-Options":"nosniff"
+    });
+    return res.end(data);
   }
   if (slot.externalUrl) {
     res.writeHead(302, { Location: slot.externalUrl, "Cache-Control": "no-store" });
@@ -403,7 +372,7 @@ const server = http.createServer(async (req, res) => {
   // CORS for desktop launcher / API calls
   res.setHeader("Access-Control-Allow-Origin", req.headers.origin || "*");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, x-session-token, x-admin-token, x-file-name");
-  res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
   if (method === "OPTIONS") {
     res.writeHead(204);
     res.end();
@@ -411,14 +380,58 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    // One-time signed migration of the two pre-approved 2.0.2 binaries.
+    if (method === "POST" && pathname === "/api/migrate-2-0-2") {
+      const expected = "27f9ef967efc9e360ae64aede3bf4dbeda2245c09fbb41be43a7467882d01613";
+      const signed = Buffer.from(req.headers["x-release-signature"] || "", "base64");
+      if (process.uptime()>1800 || !crypto.verify(null, Buffer.from(expected), `-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEATfcZ2Ny9kFwlH2thjUKbr7oSbA1IlFzoJKsb1hKKpUQ=
+-----END PUBLIC KEY-----
+`, signed))
+        return sendJson(res,403,{ok:false});
+      if (store.state.migrated202) return sendJson(res,409,{ok:false});
+      if (!store.pgPool && process.env.NODE_ENV==="production") return sendJson(res,503,{ok:false});
+      const data = await readRawBuffer(req, 22159859);
+      if (crypto.createHash("sha256").update(data).digest("hex") !== expected)
+        return sendJson(res,400,{ok:false});
+      const patch=data.subarray(0,6484322), exe=data.subarray(6484322);
+      const artifacts={client:await store.putArtifact(patch),launcher:await store.putArtifact(exe)};
+      for (const hash of Object.values(artifacts)) {
+        if (!await store.getArtifact(hash)) throw new Error("Missing artifact");
+      }
+      const slots=store.state.releases;
+      if (store.state.migrated202 || Object.values(slots).some(s=>s && !["2.0.1","2.0.1-beta","2.0.0"].includes(s.version)))
+        return sendJson(res,409,{ok:false});
+      const publishedAt=new Date().toISOString();
+      const files=inspectZipBuffer(patch).files;
+      for(const kind of ["client","launcher"]) for(const channel of ["stable","beta"]) {
+        const slot=kind+"_"+channel, beta=channel==="beta", id=crypto.randomUUID();
+        const version=beta?"2.0.2-beta":"2.0.2";
+        const changelog=kind==="client"?"Единое облако Nexson, профиль и команды на новом портале.":"Раздельное обновление клиента и ресурсов. Исправлена установка тяжёлых файлов.";
+        slots[slot]={id,slot,version,kind,beta,publishedAt,changelog,artifact:artifacts[kind],
+          sha256:artifacts[kind],size:kind==="client"?patch.length:exe.length,files:kind==="client"?files:[]};
+        store.state.changelog.unshift({id,kind,version,channel,beta,date:publishedAt,changes:[changelog]});
+      }
+      slots.heavy_resources={id:crypto.randomUUID(),slot:"heavy_resources",kind:"heavy",version:"2.0.2",
+        originalName:"nexon-resources-1.21.11.jar",publishedAt,size:308005144,files:[],beta:false,
+        sha256:"d804f713b41a4b0bfa477bc0bfa4f561463ece8dc0c53516f068d8092b3d573f",
+        externalUrl:"https://media.githubusercontent.com/media/lplazpp74-glitch/nexson-portal/c63f3d35e456b72bc0f45d089791f1bd56d702af/nexon-resources-1.21.11.jar"};
+      store.state.migrated202=true;
+      store.logEvent("release_publish","Перенос подписанного релиза 2.0.2 в Neon",artifacts);
+      await store.save();
+      return sendJson(res,200,{ok:true,artifacts});
+    }
+    // End signed migration.
+
     // ───────────────────────── PUBLIC INFO ─────────────────────────
     if (method === "GET" && pathname === "/api/public/summary") {
       const clientStable = store.state.releases.client_stable;
       const launcherStable = store.state.releases.launcher_stable;
       return sendJson(res, 200, {
         ok: true,
-        clientVersion: clientStable?.version || "3.8.0",
-        launcherVersion: launcherStable?.version || "2.0.0",
+        clientVersion: clientStable?.version || null,
+        resourceVersion: store.state.releases.heavy_resources?.version || null,
+        launcherVersion: launcherStable?.version || null,
         minecraftVersion: "1.21.11 Fabric",
         hasLauncherFile: Boolean(launcherStable || store.state.releases.launcher_beta),
         settings: store.state.settings,
@@ -436,9 +449,9 @@ const server = http.createServer(async (req, res) => {
       const base = getPublicBaseUrl(req);
       return sendJson(res, 200, {
         ok: true,
-        version: clientStable?.version || "3.8.0",
+        version: clientStable?.version || null,
         channel: "stable",
-        launcherVersion: launcherStable?.version || "2.0.0",
+        launcherVersion: launcherStable?.version || null,
         launcherChannel: "stable",
         launcherDownloadUrl: launcherStable ? `${base}/download/launcher.exe` : null,
         launcherSha256: launcherStable?.sha256 || "",
@@ -581,6 +594,9 @@ const server = http.createServer(async (req, res) => {
         authenticated: true,
         isAdmin: isAdminAuthorized(req),
         user: store.serializeUser(user),
+        privacy: user.cloudPrivacy,
+        configs: (store.state.cloudConfigs || []).filter(c=>c.owner_uid===user.uid).map(({name,shared})=>({name,shared})),
+        friends: (store.state.cloudFriends || []).filter(f=>f.owner_uid===user.uid).map(f=>store.findUserByUid(f.uid)?.username).filter(Boolean),
         purchases: myPurchases,
         tickets: myTickets,
       });
@@ -695,7 +711,7 @@ const server = http.createServer(async (req, res) => {
       });
       const mine = store.state.cloudConfigs.filter((c) => c.owner_uid === cs.user.uid).map(toMeta);
       const available = store.state.cloudConfigs
-        .filter((c) => c.shared && c.owner_uid !== cs.user.uid)
+        .filter((c) => c.shared && friends(store.state, cs.user.uid, c.owner_uid))
         .map(toMeta);
       return sendJson(res, 200, { ok: true, mine, available });
     }
@@ -745,7 +761,7 @@ const server = http.createServer(async (req, res) => {
       if (idx === -1) return sendJson(res, 404, { ok: false, message: "Конфиг не найден" });
       const cfg = store.state.cloudConfigs[idx];
       if (method === "GET") {
-        if (cfg.owner_uid !== cs.user.uid && !cfg.shared) {
+        if (cfg.owner_uid !== cs.user.uid && !(cfg.shared && friends(store.state, cs.user.uid, cfg.owner_uid))) {
           return sendJson(res, 403, { ok: false, message: "Нет доступа к этому конфигу" });
         }
         return sendJson(res, 200, { ok: true, ...cfg });
@@ -760,15 +776,13 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
-    if (method === "GET" && pathname === "/v1/friends") {
+    if (pathname.startsWith("/v1/")) {
       const cs = getCloudSession(req);
-      if (!cs) return sendJson(res, 401, { ok: false, code: "UNAUTHORIZED", message: "Сессия недействительна или истекла" });
-      if (!Array.isArray(store.state.cloudFriends)) store.state.cloudFriends = [];
-      const items = store.state.cloudFriends.filter((f) => f.owner_uid === cs.user.uid);
-      return sendJson(res, 200, { ok: true, items });
+      if (!cs) return sendJson(res,401,{ok:false,message:"Войдите в лаунчер"});
+      const body = method === "GET" ? {} : await readJsonBody(req, 16384);
+      return social(store, cs.user, method, url, body || {}, (status,data)=>sendJson(res,status,data));
     }
 
-    // ───────────────────────── PURCHASE REQUESTS (MANUAL CONFIRM) ─────────────────────────
     if (method === "POST" && pathname === "/api/purchases") {
       const user = getWebUser(req);
       if (!user) return sendJson(res, 401, { ok: false, message: "Войдите в аккаунт для оформления заявки" });
@@ -1086,7 +1100,7 @@ const server = http.createServer(async (req, res) => {
       const clientSlot = selectReleaseSlot("client", access.beta);
       const launcherSlot = selectReleaseSlot("launcher", access.beta);
       const heavySlot = store.state.releases.heavy_resources;
-      if (!clientSlot && !heavySlot) {
+      if (!clientSlot) {
         return sendJson(res, 404, {
           ok: false,
           code: "RELEASE_NOT_PUBLISHED",
@@ -1108,13 +1122,14 @@ const server = http.createServer(async (req, res) => {
         heavyResources: heavySlot
           ? {
               version: heavySlot.version,
+              channel: "shared",
               downloadUrl: `${base}/download/resources.zip`,
               sha256: heavySlot.sha256 || "",
               size: heavySlot.size || 0,
               note: heavySlot.changelog || "",
             }
           : null,
-        launcherVersion: launcherSlot?.version || "2.0.0",
+        launcherVersion: launcherSlot?.version || null,
         launcherChannel: launcherSlot?.selectedChannel || "stable",
         launcherDownloadUrl: launcherSlot ? `${base}/download/launcher.exe` : null,
         launcherSha256: launcherSlot?.sha256 || "",
@@ -1137,7 +1152,7 @@ const server = http.createServer(async (req, res) => {
         uid: session.user.uid,
       });
       store.save();
-      return serveDownloadSlot(req, res, slot, slot?.originalName || "nexon-client-release.zip");
+      return await serveDownloadSlot(req, res, slot, slot?.originalName || "nexon-client-release.zip");
     }
 
     // Protected ZIP download — Launcher session ONLY
@@ -1155,7 +1170,7 @@ const server = http.createServer(async (req, res) => {
         uid: session.user.uid,
       });
       store.save();
-      return serveDownloadSlot(req, res, slot, "nexon-client.zip");
+      return await serveDownloadSlot(req, res, slot, "nexon-client.zip");
     }
 
     // Protected Launcher .exe download — Web session OR Launcher session with active access
@@ -1174,7 +1189,7 @@ const server = http.createServer(async (req, res) => {
         uid: user.uid,
       });
       store.save();
-      return serveDownloadSlot(req, res, slot, "NexonLauncher.exe");
+      return await serveDownloadSlot(req, res, slot, "NexonLauncher.exe");
     }
 
     // ───────────────────────── ADMIN API (KEY-ONLY ACCESS) ─────────────────────────
@@ -1455,102 +1470,27 @@ const server = http.createServer(async (req, res) => {
       if (method === "POST" && pathname === "/api/admin/releases/url") {
         const body = await readJsonBody(req);
         const slotKey = String(body.slot || "");
-        if (!["client_stable", "client_beta", "launcher_stable", "launcher_beta", "heavy_resources"].includes(slotKey)) {
+        if (slotKey !== "heavy_resources") {
           return sendJson(res, 400, { ok: false, message: "Некорректный слот релиза" });
         }
         const version = String(body.version || "").trim();
         const externalUrl = String(body.externalUrl || "").trim();
         const sha256 = String(body.sha256 || "").trim();
         const changelog = String(body.changelog || "").trim();
-        if (!version || !/^https?:\/\/.+/.test(externalUrl)) {
-          return sendJson(res, 400, { ok: false, message: "Укажите версию и корректный URL (https://...)" });
+        if (!version || !/^https:\/\//.test(externalUrl) || !/^[0-9a-f]{64}$/i.test(sha256)) {
+          return sendJson(res,400,{ok:false,message:"Укажите версию, HTTPS-ссылку и SHA-256"});
         }
-        const kind = slotKey.startsWith("launcher") ? "launcher" : "client";
-        const isBeta = slotKey.endsWith("beta");
+        const current = store.state.releases.heavy_resources;
+        if (current?.version === version && current.sha256 !== sha256.toLowerCase())
+          return sendJson(res,409,{ok:false,message:"Для изменённых ресурсов нужна новая версия"});
         const entry = {
-          id: crypto.randomUUID(),
-          slot: slotKey,
-          kind,
-          version,
-          beta: isBeta,
-          externalUrl,
-          fileName: null,
-          originalName: body.originalName || (slotKey === "heavy_resources" ? "nexon-client-release.zip" : null),
-          sha256,
-          size: Number(body.size || 0),
-          files: [],
-          changelog,
-          publishedAt: new Date().toISOString(),
+          id:crypto.randomUUID(), slot:slotKey, kind:"heavy", version, beta:false,
+          externalUrl, originalName:"nexon-resources-1.21.11.jar", sha256:sha256.toLowerCase(),
+          size:Number(body.size || 0), files:[], changelog, publishedAt:new Date().toISOString()
         };
         store.state.releases[slotKey] = entry;
-        if (slotKey !== "heavy_resources") {
-          store.state.changelog.unshift({
-            id: entry.id,
-            kind,
-            version,
-            channel: isBeta ? "beta" : "stable",
-            beta: isBeta,
-            date: entry.publishedAt,
-            changes: changelog
-              .split(/\r?\n/)
-              .map((s) => s.replace(/^[-•*]\s*/, "").trim())
-              .filter(Boolean),
-          });
-        }
         store.logEvent("release_publish", `Опубликован релиз ${slotKey} v${version} (ссылка)`, { version, slotKey });
-        store.save();
-        return sendJson(res, 200, { ok: true, release: entry });
-      }
-
-      // Streaming direct upload for heavy 300MB+ archive / resource JAR (zero RAM bloat!)
-      if (method === "POST" && pathname === "/api/admin/releases/upload-heavy") {
-        const version = (url.searchParams.get("version") || "").trim();
-        const note = decodeURIComponent(url.searchParams.get("note") || "");
-        const origRaw = decodeURIComponent(url.searchParams.get("name") || "nexon-client-release.zip");
-        const origClean = path.basename(origRaw).replace(/[^a-zA-Z0-9._-]/g, "_") || "nexon-client-release.zip";
-        if (!version) return sendJson(res, 400, { ok: false, message: "Укажите версию тяжёлого архива" });
-
-        const ext = path.extname(origClean).toLowerCase() || ".zip";
-        if (ext !== ".zip" && ext !== ".jar") {
-          return sendJson(res, 400, { ok: false, message: "Для тяжёлого архива поддерживаются файлы .zip или .jar" });
-        }
-
-        const fileName = `heavy_resources-${Date.now()}${ext}`;
-        const destPath = path.join(store.uploadsDir, fileName);
-        const { size, sha256 } = await streamRequestToFile(req, destPath, MAX_HEAVY_BYTES);
-        if (!size) {
-          fs.rm(destPath, { force: true }, () => {});
-          return sendJson(res, 400, { ok: false, message: "Файл пустой" });
-        }
-
-        // Remove previous local heavy file to save disk space
-        const prev = store.state.releases.heavy_resources;
-        if (prev?.fileName && prev.fileName !== fileName) {
-          fs.rm(path.join(store.uploadsDir, path.basename(prev.fileName)), { force: true }, () => {});
-        }
-
-        const entry = {
-          id: crypto.randomUUID(),
-          slot: "heavy_resources",
-          kind: "heavy",
-          version,
-          beta: false,
-          externalUrl: null,
-          fileName,
-          originalName: origClean,
-          sha256,
-          size,
-          files: [],
-          changelog: note,
-          publishedAt: new Date().toISOString(),
-        };
-        store.state.releases.heavy_resources = entry;
-        store.logEvent(
-          "heavy_upload",
-          `Загружен тяжёлый архив v${version} (${origClean}, ${(size / 1048576).toFixed(1)} МБ)`,
-          { version, size }
-        );
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true, release: entry });
       }
 
@@ -1587,10 +1527,11 @@ const server = http.createServer(async (req, res) => {
           files = info.files;
         }
 
-        const ext = kind === "client" ? ".zip" : ".exe";
-        const fileName = `${slotKey}-${Date.now()}${ext}`;
-        fs.writeFileSync(path.join(store.uploadsDir, fileName), buf);
-
+        if (kind === "launcher" && buf.subarray(0,2).toString() !== "MZ")
+          return sendJson(res,400,{ok:false,message:"Ожидается файл лаунчера EXE"});
+        if (store.state.releases[slotKey]?.version === version && store.state.releases[slotKey]?.sha256 !== sha256)
+          return sendJson(res,409,{ok:false,message:"Измените номер версии для нового файла"});
+        const artifact = await store.putArtifact(buf);
         const entry = {
           id: crypto.randomUUID(),
           slot: slotKey,
@@ -1598,7 +1539,7 @@ const server = http.createServer(async (req, res) => {
           version,
           beta: isBeta,
           externalUrl: null,
-          fileName,
+          artifact,
           sha256,
           size: buf.length,
           files,
@@ -1623,12 +1564,13 @@ const server = http.createServer(async (req, res) => {
           slotKey,
           filesCount: files.length,
         });
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true, release: entry });
       }
     }
 
     // ───────────────────────── STATIC FILES & SPA FALLBACK ─────────────────────────
+    if (pathname.startsWith("/api/")) return sendJson(res,404,{ok:false,message:"Неизвестный метод"});
     let staticRel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
     let fullPath = path.join(PUBLIC_DIR, staticRel);
     if (!fullPath.startsWith(PUBLIC_DIR) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
@@ -1652,6 +1594,4 @@ const server = http.createServer(async (req, res) => {
 await store.init();
 server.listen(PORT, () => {
   console.log(`\n  Nexson Portal запущен: http://localhost:${PORT}`);
-  console.log(`  Владелец UID 1: ${process.env.OWNER_USERNAME || "lplazpp74"} / ${process.env.OWNER_PASSWORD || "nexson1234"}`);
-  console.log(`  Админ-ключ (/admin): ${ADMIN_KEY}\n`);
 });

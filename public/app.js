@@ -1,5 +1,3 @@
-import { mountHeroCrystal } from "/fx3d.js";
-
 const state = {
   summary: null,
   me: null,
@@ -8,7 +6,7 @@ const state = {
   route: window.location.pathname || "/",
 };
 
-let cleanupCrystal = null;
+let renderId = 0;
 
 const root = document.getElementById("appRoot");
 const headerAuth = document.getElementById("headerAuthArea");
@@ -92,13 +90,17 @@ async function api(url, opts = {}) {
 }
 
 function navigate(path, opts = {}) {
+  const deviceCode = new URLSearchParams(location.search).get("device");
+  if (deviceCode && ["/login","/register"].includes(path)) path += "?device=" + encodeURIComponent(deviceCode);
   if (opts.adminTab) state.adminTab = opts.adminTab;
   if (window.location.pathname + window.location.search !== path) {
     history.pushState({}, "", path);
   }
   state.route = window.location.pathname;
-  render();
-  window.scrollTo({ top: 0, behavior: "auto" });
+  render().then(() => {
+    if (location.hash === "#pricing") document.getElementById("pricing")?.scrollIntoView();
+    else window.scrollTo(0,0);
+  });
 }
 
 function renderHeader() {
@@ -142,89 +144,58 @@ async function refreshCore() {
 function renderHome() {
   const s = state.summary || {
     clientVersion: "3.8.0",
-    launcherVersion: "2.0.0",
+    launcherVersion: null,
     minecraftVersion: "1.21.11 Fabric",
     settings: { betaPriceRub: 150, plans: [] },
     changelog: [],
   };
   const user = state.me?.user;
-  const canDownload = Boolean(user && user.access?.active);
+  const canDownload = Boolean(user && user.access?.active && s.hasLauncherFile);
   const betaPrice = s.settings?.betaPriceRub || 0;
 
   return `
     <div class="page-view">
       <section class="hero">
         <div>
-          <span class="pill">
-            <span class="live-dot"></span>
-            Версия ${esc(s.clientVersion)} · Minecraft ${esc(s.minecraftVersion)}
-          </span>
-          <h1 class="title-chrome">Nexson Client.<br/>Быстрый, плавный, твой.</h1>
-          <p class="hero-sub">
-            Клиент для Minecraft 1.21.11 на Fabric: обучаемая нейроротация под твою мышь,
-            чистый тёмный интерфейс без визуального мусора и оптимизация под любой ПК.
-          </p>
+          <span class="edition"><i></i> MINECRAFT 1.21.11 <b>✦</b> FABRIC</span>
+          <h1>Nexson<span> Client</span></h1>
+          <p class="hero-sub">Настрой интерфейс, сохрани свой стиль игры в облаке и собирай друзей на одном сервере.</p>
           <div class="row" style="gap:10px">
             ${
               canDownload
                 ? `<a href="/download/launcher.exe" class="btn btn-primary">Скачать лаунчер (.exe)</a>`
-                : `<a href="${user ? "/profile" : "/register"}" data-link class="btn btn-primary">${user ? "Личный кабинет" : "Попробовать 2 часа бесплатно"}</a>`
+                : `<a href="${user ? "/profile" : "/register"}" data-link class="btn btn-primary">${user ? "Личный кабинет" : "Попробовать бесплатно ↗"}</a>`
             }
-            <a href="#pricing" class="btn">Тарифы</a>
+            <a href="#pricing" class="btn">Смотреть тарифы</a>
             ${user?.role === "owner" ? `<a href="/admin" data-link class="btn btn-ok">Выложить обновление</a>` : ""}
           </div>
         </div>
 
-        <div class="crystal-box">
-          <canvas id="heroCrystalCanvas" class="crystal-canvas"></canvas>
-          <span class="crystal-hint">Можно крутить мышкой</span>
+        <div aria-hidden="true" class="shoot"></div>
+        <div class="scene-tag" aria-hidden="true">✦ &nbsp; NEXSON &nbsp; / &nbsp; 01</div>
+      </section>
+      <section class="section">
+        <div class="section-head">
+          <div>
+            <h2 class="title-chrome">Возможности клиента</h2>
+          </div>
+          <a href="/scripts" data-link class="guide">Скрипты и команды ↗</a>
+        </div>
+        <div class="grid-4 features">
+          ${[
+            ["M3 4h18v16H3z M3 10h18 M10 10v10","Свой интерфейс","Расставь элементы HUD и подбери цвета под свой стиль."],
+            ["M3 18a10 10 0 1 1 18 0 M12 14l5-6 M10 16a2 2 0 1 0 4 0a2 2 0 1 0-4 0","Оптимизация","Выбери один из пяти режимов графики под мощность ПК."],
+            ["M7 18H6a5 5 0 0 1 0-10 7 7 0 0 1 13 2 4 4 0 0 1 0 8h-2 M12 21V12m-4 4 4-4 4 4","Облако","Переноси конфиги между игрой и лаунчером по одному UID."],
+            ["M4 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2 M10 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M17 4q6 3 0 6 M18 14q4 1 3 6","Друзья","Зови друзей на сервер и отмечай места для группы."]
+          ].map(([d,title,description])=>`<article class="card card-hover"><div class="icon-box"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg></div><strong>${title}</strong><p>${description}</p></article>`).join("")}
         </div>
       </section>
 
       <section class="section">
         <div class="section-head">
           <div>
-            <h2 class="title-chrome">Что даёт Nexson</h2>
-            <p>Главные фишки клиента простым языком</p>
-          </div>
-        </div>
-        <div class="grid-4">
-          <div class="card card-hover">
-            <div class="icon-box">AI</div>
-            <strong style="font-size:15px">Личная Neura AI</strong>
-            <p class="small muted" style="margin:8px 0 0;line-height:1.55">
-              Учится прямо на твоих движениях мыши в PvP: плавные повороты и естественное наведение по разным частям тела.
-            </p>
-          </div>
-          <div class="card card-hover">
-            <div class="icon-box">UI</div>
-            <strong style="font-size:15px">Новый тёмный GUI</strong>
-            <p class="small muted" style="margin:8px 0 0;line-height:1.55">
-              Удобные Bento-карточки, отдельная панель настроек справа, поиск на русском и красивые 3D-визуалы TargetESP.
-            </p>
-          </div>
-          <div class="card card-hover">
-            <div class="icon-box">FPS</div>
-            <strong style="font-size:15px">Оптимизация ПК</strong>
-            <p class="small muted" style="margin:8px 0 0;line-height:1.55">
-              5 готовых режимов от «Ультра слабого» до «Ультра+» прямо в главном меню — стабильный FPS без фризов.
-            </p>
-          </div>
-          <div class="card card-hover">
-            <div class="icon-box">ID</div>
-            <strong style="font-size:15px">Один аккаунт</strong>
-            <p class="small muted" style="margin:8px 0 0;line-height:1.55">
-              Подписка привязана к аккаунту. Вход в лаунчер по логину и паролю или в один клик через сайт.
-            </p>
-          </div>
-        </div>
-      </section>
-
-      <section class="section">
-        <div class="section-head">
-          <div>
-            <h2 class="title-chrome">Как начать за 1 минуту</h2>
-            <p>Никаких сложных установок вручную — всё делает лаунчер</p>
+            <h2 class="title-chrome">Как начать играть</h2>
+            <p>Первые два часа после регистрации бесплатны.</p>
           </div>
         </div>
         <div class="grid-3">
@@ -359,7 +330,7 @@ function renderLoginPage() {
         <h2 class="title-chrome" style="margin:0 0 6px;font-size:26px">Вход в аккаунт</h2>
         <p class="small muted" style="margin:0 0 18px">Один логин для сайта и лаунчера.</p>
         <form id="loginForm">
-          <div class="field"><label>Логин или Email</label><input class="input" name="login" required autocomplete="username" placeholder="lplazpp74" /></div>
+          <div class="field"><label>Логин или Email</label><input class="input" name="login" required autocomplete="username" placeholder="Логин или почта" /></div>
           <div class="field"><label>Пароль</label><input class="input" type="password" name="password" required autocomplete="current-password" /></div>
           <button class="btn btn-primary" style="width:100%" type="submit">Войти</button>
         </form>
@@ -405,7 +376,7 @@ function renderLauncherAuthPage() {
         <div class="card-inner mono" style="font-size:22px;letter-spacing:0.15em;margin-bottom:18px">${esc(code || "НЕТ КОДА")}</div>
         ${
           !user
-            ? `<a href="/login" data-link class="btn btn-primary" style="width:100%">Сначала войдите на сайт</a>`
+            ? `<a href="/login?device=${encodeURIComponent(code)}" data-link class="btn btn-primary" style="width:100%">Сначала войдите на сайт</a>`
             : `<p class="small" style="margin:0 0 16px">Аккаунт: <strong>${esc(user.username)}</strong> (UID ${user.uid})</p>
                <button class="btn btn-primary" style="width:100%" id="approveLauncherBtn" data-code="${esc(code)}" ${code ? "" : "disabled"}>Разрешить вход в лаунчер</button>`
         }
@@ -486,7 +457,7 @@ function renderProfilePage() {
           }
           <div class="row">
             ${
-              acc.active
+              acc.active && !state.summary?.hasLauncherFile ? `<span class="pill">Лаунчер готовится к публикации</span>` : acc.active
                 ? `<a href="/download/launcher.exe" class="btn btn-primary">Скачать лаунчер (.exe)</a>`
                 : `<a href="/#pricing" data-link class="btn btn-primary">Оформить подписку</a>`
             }
@@ -521,6 +492,16 @@ function renderProfilePage() {
               : `<div class="small muted">Заявок пока нет.</div>`
           }
         </div>
+      </div>
+      <div class="grid-2">
+        <section class="card"><h3>Облако</h3>
+        <p>Друзья · ${(me.friends||[]).map(esc).join(", ") || "Пока нет"}</p>
+        <p class="muted">Конфиги · ${me.configs?.length || 0}</p>
+        ${(me.configs||[]).map(c=>`<p class="between">${esc(c.name)} <span class="pill">${c.shared?"Для друзей":"Личный"}</span></p>`).join("")}
+        <a data-link href="/scripts" class="guide">Команды в игре ↗</a></section>
+        <form class="card" id="privacy"><h3>Видимость для друзей</h3>
+        ${[["showOnline","Статус в сети"],["showServer","Сервер"],["showMode","Режим игры"]].map(([key,title])=>`<label class="between">${title}<input type="checkbox" name="${key}" ${me.privacy?.[key]!==false?"checked":""}/></label>`).join("")}
+        <button class="btn btn-primary btn-sm">Сохранить</button></form>
       </div>
     </div>
   `;
@@ -656,7 +637,7 @@ async function renderAdminPage() {
       <div class="grid-2">
         <div class="card">
           <h3 style="margin:0 0 6px;font-size:16px">1. Выложить патч клиента (.zip до 120 МБ)</h3>
-          <p class="small muted" style="margin:0 0 14px">Файл <span class="mono">nexon-patch-update.zip</span> (~9 МБ). Сервер сам посчитает SHA-256 и обновит манифест для всех лаунчеров.</p>
+          <p class="small muted" style="margin:0 0 14px">Файл <span class="mono">nexon-patch-update.zip</span> (~6 МБ). Патч и EXE хранятся в Neon. Сервер сам посчитает SHA-256 и обновит манифест для всех лаунчеров.</p>
           <form id="patchUploadForm">
             <div class="grid-2" style="gap:10px">
               <div class="field">
@@ -714,7 +695,7 @@ async function renderAdminPage() {
             <span class="pill pill-ok" style="margin-bottom:8px">ОТДЕЛЬНЫЙ РАЗДЕЛ ДЛЯ 300 МБ+</span>
             <h3 style="margin:0 0 6px;font-size:20px">Тяжёлый архив ресурсов (300 МБ+)</h3>
             <p class="small muted" style="margin:0">
-              Сюда загружается <span class="mono">nexon-client-release.zip</span> (~300 МБ) или <span class="mono">nexon-resources-1.21.11.jar</span> (~292 МБ) — модели, ассеты, библиотеки.<br/>
+              Публичный файл <span class="mono">nexon-resources-1.21.11.jar</span> (~292 МБ) — модели, ассеты, библиотеки.<br/>
               Лаунчер скачивает этот файл <strong>один раз</strong>, а мелкие обновления берёт из вкладки «Патчи».
             </p>
           </div>
@@ -730,33 +711,17 @@ async function renderAdminPage() {
 
       <div class="grid-2">
         <div class="card">
-          <h3 style="margin:0 0 6px;font-size:16px">Способ 1: Загрузить файл с ПК напрямую (до 700 МБ)</h3>
-          <p class="small muted" style="margin:0 0 14px">
-            Потоковая запись прямо на диск (сервер не тратит оперативку и не вылетает). Подходит для <span class="mono">.zip</span> и <span class="mono">.jar</span> на 300–500 МБ.
-          </p>
-          <form id="heavyUploadForm">
-            <div class="field"><label>Версия ресурсов (напр. 1.21.11-r1)</label><input class="input" name="version" required placeholder="1.21.11-r1" /></div>
-            <div class="field"><label>Заметка (опционально)</label><input class="input" name="note" placeholder="Полные ресурсы, модели и библиотеки" /></div>
-            <div class="dropzone" style="margin-bottom:12px">
-              <div class="small" style="margin-bottom:6px">Выберите тяжёлый <span class="mono">.zip</span> или <span class="mono">.jar</span> (до 700 МБ):</div>
-              <input type="file" name="file" accept=".zip,.jar" required />
-            </div>
-            <div class="progress-track hidden" id="heavyBarWrap"><div class="progress-fill" id="heavyBar"></div></div>
-            <div class="small muted" id="heavyStatus" style="margin-bottom:10px"></div>
-            <button class="btn btn-primary" style="width:100%" type="submit">Загрузить тяжёлый файл (300 МБ+)</button>
-          </form>
+          <h3>Как опубликовать ресурсы</h3>
+          <p class="muted">Загрузите только nexon-resources-1.21.11.jar в GitHub LFS или Releases. Полный ZIP содержит закрытый код клиента.</p>
+          <p class="muted">При изменении JAR задайте новую версию. Лаунчер хранит ресурсы отдельно от патчей Stable и Beta.</p>
         </div>
-
         <div class="card">
-          <h3 style="margin:0 0 6px;font-size:16px">Способ 2: Прямая ссылка (до 3 ГБ)</h3>
-          <p class="small muted" style="margin:0 0 14px">
-            Для бесплатного облачного хостинга (Render / Koyeb): залей 300 МБ архив бесплатно в <strong>GitHub Releases</strong> (до 2 ГБ) и вставь прямую ссылку сюда.
-          </p>
+          <h3>Прямая ссылка на JAR</h3>
           <form id="heavyUrlForm">
             <input type="hidden" name="slot" value="heavy_resources" />
             <div class="field"><label>Версия ресурсов</label><input class="input" name="version" required placeholder="1.21.11-r1" /></div>
-            <div class="field"><label>Прямая ссылка на файл (https://...)</label><input class="input" name="externalUrl" required placeholder="https://github.com/.../releases/download/.../nexon-client-release.zip" /></div>
-            <div class="field"><label>SHA-256 (опционально)</label><input class="input mono" name="sha256" placeholder="Хэш файла" /></div>
+            <div class="field"><label>Прямая ссылка на файл (https://...)</label><input class="input" name="externalUrl" required placeholder="https://github.com/.../releases/download/.../nexon-resources-1.21.11.jar" /></div>
+            <div class="field"><label>SHA-256</label><input class="input mono" name="sha256" required pattern="[a-fA-F0-9]{64}" placeholder="Хэш файла" /></div>
             <div class="field"><label>Заметка</label><input class="input" name="changelog" placeholder="GitHub Releases CDN" /></div>
             <button class="btn" style="width:100%" type="submit">Привязать прямую ссылку</button>
           </form>
@@ -1094,15 +1059,21 @@ function bindXhrUpload(formId, endpointBuilder, barWrapId, barId, statusId) {
 }
 
 // ───────────────────────── RENDER & EVENTS ─────────────────────────
+function scriptsPage() {
+  return `<div class="page-view manual"><a class="guide" data-link href="/">← На главную</a>
+    <h1>Скрипты и команды</h1>
+    <article class="card"><h2>JavaScript</h2><p>В папке данных Nexson открой <code>scripts</code>. Для проекта создай отдельную папку с точкой входа <code>main.js</code>. Подключай только проверенные скрипты.</p></article>
+    <article class="card"><h2>Облако</h2><p>Войди через лаунчер и введи команду в чате Minecraft.</p>
+    ${[["friends","Список друзей"],["requests","Входящие заявки"],["party","Участники группы"],["config","Мои и доступные конфиги"]].map(([cmd,label])=>`<p class="between"><code>/nexsoncloud ${cmd}</code>${label}</p>`).join("")}</article></div>`;
+}
+
 async function render() {
-  if (cleanupCrystal) {
-    cleanupCrystal();
-    cleanupCrystal = null;
-  }
+  const id = ++renderId;
   renderHeader();
   const r = state.route;
   let html = "";
   if (r === "/" || r === "") html = renderHome();
+  else if (r === "/scripts") html = scriptsPage();
   else if (r.startsWith("/changelog")) html = renderChangelogPage();
   else if (r.startsWith("/login")) html = renderLoginPage();
   else if (r.startsWith("/register")) html = renderRegisterPage();
@@ -1112,15 +1083,22 @@ async function render() {
   else if (r.startsWith("/admin")) html = await renderAdminPage();
   else html = renderHome();
 
+  if (id !== renderId) return;
   root.innerHTML = html;
-
-  const heroC = document.getElementById("heroCrystalCanvas");
-  if (heroC) cleanupCrystal = mountHeroCrystal(heroC);
-
+  root.dataset.route = r;
   bindDynamicEvents();
 }
 
 function bindDynamicEvents() {
+  document.getElementById("privacy")?.addEventListener("submit", async e=>{
+    e.preventDefault();
+    const form = new FormData(e.target);
+    try {
+      const result = await api("/api/cloud/privacy",{method:"POST",body:JSON.stringify(Object.fromEntries(["showOnline","showServer","showMode"].map(k=>[k,form.has(k)])))});
+      state.me.privacy=result.cloudPrivacy;
+      toast("Настройки сохранены");
+    } catch(err){toast(err.message,"err");}
+  });
   document.getElementById("buyBetaOnlyBtn")?.addEventListener("click", () => openPurchaseModal(null, true));
   document.getElementById("openAvatarModalBtn")?.addEventListener("click", openAvatarModal);
 
@@ -1137,7 +1115,8 @@ function bindDynamicEvents() {
       await api("/api/web/login", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
       await refreshCore();
       toast("Вход выполнен!");
-      navigate("/profile");
+      const device = new URLSearchParams(location.search).get("device");
+      navigate(device ? "/auth/launcher?code="+encodeURIComponent(device) : "/profile");
     } catch (err) { toast(err.message, "err"); }
   });
 
@@ -1147,7 +1126,8 @@ function bindDynamicEvents() {
       await api("/api/web/register", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
       await refreshCore();
       toast("Аккаунт создан! Выдано 2 часа бесплатно.");
-      navigate("/profile");
+      const device = new URLSearchParams(location.search).get("device");
+      navigate(device ? "/auth/launcher?code="+encodeURIComponent(device) : "/profile");
     } catch (err) { toast(err.message, "err"); }
   });
 
@@ -1275,20 +1255,12 @@ function bindDynamicEvents() {
     "launcherBar",
     "launcherStatus"
   );
-  bindXhrUpload(
-    "heavyUploadForm",
-    (f, file) => `/api/admin/releases/upload-heavy?${new URLSearchParams({ version: f.version.value, note: f.note.value, name: file.name })}`,
-    "heavyBarWrap",
-    "heavyBar",
-    "heavyStatus"
-  );
-
   document.getElementById("heavyUrlForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
       await api("/api/admin/releases/url", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target))) });
       await refreshCore();
-      toast("Ссылка на 300 МБ архив сохранена!");
+      toast("Ссылка на ресурсы сохранена!");
       render();
     } catch (err) { toast(err.message, "err"); }
   });
@@ -1447,4 +1419,8 @@ setInterval(() => {
   if (el && state.me?.user?.access) el.textContent = fmtRemaining(state.me.user.access);
 }, 30_000);
 
-refreshCore().then(() => render());
+if (location.hash === "#profile" || location.hash === "#overview") {
+  state.route = location.hash === "#profile" ? "/profile" : "/scripts";
+  history.replaceState({}, "", state.route);
+}
+refreshCore().then(render).then(()=>{if(location.hash==="#pricing") document.getElementById("pricing")?.scrollIntoView();});
