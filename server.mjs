@@ -380,6 +380,40 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
+    // One-time signed migration of the verified Windows launcher hotfix.
+    if (method === "POST" && pathname === "/api/migrate-2-0-3") {
+      const expected = "c2c1dbe3ed2684f2d09db4bbf1e10fb7f9d2fdf6c961f6eaf224abe22e1475f9";
+      const signed = Buffer.from(req.headers["x-release-signature"] || "", "base64");
+      if (process.uptime()>1800 || !crypto.verify(null, Buffer.from(expected), `-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAxnKdiyVM24RA02ly3oKkr/X+bFmogOlJE7BhNK9SafE=
+-----END PUBLIC KEY-----
+`, signed))
+        return sendJson(res,403,{ok:false});
+      if (store.state.migrated203) return sendJson(res,409,{ok:false});
+      if (!store.pgPool && process.env.NODE_ENV==="production") return sendJson(res,503,{ok:false});
+      const data = await readRawBuffer(req, 16*1024*1024);
+      if (crypto.createHash("sha256").update(data).digest("hex") !== expected)
+        return sendJson(res,400,{ok:false});
+      const artifact=await store.putArtifact(data);
+      if (!await store.getArtifact(artifact)) throw new Error("Missing launcher");
+      const slots=store.state.releases;
+      if (store.state.migrated203 || slots.launcher_stable?.version!=="2.0.2" || slots.launcher_beta?.version!=="2.0.2-beta")
+        return sendJson(res,409,{ok:false});
+      const publishedAt=new Date().toISOString();
+      for(const channel of ["stable","beta"]) {
+        const slot="launcher_"+channel, beta=channel==="beta", id=crypto.randomUUID();
+        const version=beta?"2.0.3-beta":"2.0.3";
+        const changelog="Исправлено сохранение версий при блокировке старого файла Windows. Повторная установка использует локальный кэш.";
+        slots[slot]={id,slot,version,kind:"launcher",beta,publishedAt,changelog,artifact,sha256:artifact,size:data.length,files:[]};
+        store.state.changelog.unshift({id,kind:"launcher",version,channel,beta,date:publishedAt,changes:[changelog]});
+      }
+      store.state.migrated203=true;
+      store.logEvent("release_publish","Перенос подписанного лаунчера 2.0.3 в Neon",{artifact});
+      await store.save();
+      return sendJson(res,200,{ok:true,artifact});
+    }
+    // End signed migration.
+
     // ───────────────────────── PUBLIC INFO ─────────────────────────
     if (method === "GET" && pathname === "/api/public/summary") {
       const clientStable = store.state.releases.client_stable;
