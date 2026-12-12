@@ -809,19 +809,24 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 401, { ok: false, code: "INVALID_CREDENTIALS", message: "Неверный логин или пароль" });
         }
       } else if (keyCode) {
-        // Legacy fallback: find account that redeemed this key
-        const keyObj = store.state.keys.find((k) => k.code === keyCode);
-        if (!keyObj) {
-          return sendJson(res, 404, { ok: false, code: "KEY_NOT_FOUND", message: "Ключ не найден" });
+        const personalOwner = store.findUserByPersonalKey(keyCode);
+        if (personalOwner) {
+          user = personalOwner;
+        } else {
+          // Legacy / activation key fallback: find account that redeemed this key
+          const keyObj = store.state.keys.find((k) => k.code === keyCode);
+          if (!keyObj) {
+            return sendJson(res, 404, { ok: false, code: "KEY_NOT_FOUND", message: "Ключ не найден" });
+          }
+          if (!keyObj.usedByUid) {
+            return sendJson(res, 403, {
+              ok: false,
+              code: "KEY_NOT_CLAIMED",
+              message: "Сначала активируйте этот ключ в профиле на сайте",
+            });
+          }
+          user = store.findUserByUid(keyObj.usedByUid);
         }
-        if (!keyObj.usedByUid) {
-          return sendJson(res, 403, {
-            ok: false,
-            code: "KEY_NOT_CLAIMED",
-            message: "Сначала активируйте этот ключ в профиле на сайте",
-          });
-        }
-        user = store.findUserByUid(keyObj.usedByUid);
       } else {
         return sendJson(res, 400, { ok: false, code: "LOGIN_REQUIRED", message: "Укажите логин и пароль аккаунта" });
       }

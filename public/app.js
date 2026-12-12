@@ -467,12 +467,23 @@ function renderProfilePage() {
             <h3 style="margin:0;font-size:16px">Подписка аккаунта</h3>
             <span class="pill ${acc.active ? "pill-ok" : "pill-err"}">${acc.active ? "Активна" : "Не активна"}</span>
           </div>
-          <div class="grid-2" style="gap:10px;margin-bottom:16px">
+          <div class="grid-2" style="gap:10px;margin-bottom:12px">
             <div class="card-inner"><div class="small muted">Тариф</div><strong>${esc(acc.planLabel)}</strong></div>
             <div class="card-inner"><div class="small muted">Осталось</div><strong id="liveSubTimer">${esc(fmtRemaining(acc))}</strong></div>
             <div class="card-inner"><div class="small muted">Beta-доступ</div><strong style="color:${acc.beta ? "var(--ok)" : "var(--muted)"}">${acc.beta ? "Включён" : "Нет"}</strong></div>
             <div class="card-inner"><div class="small muted">ПК (HWID)</div><strong class="mono small">${u.hwidBound ? esc(u.hwidMasked) : "Привяжется при входе"}</strong></div>
           </div>
+          ${
+            u.launcherKey
+              ? `<div class="card-inner between" style="margin-bottom:16px;gap:10px;flex-wrap:wrap">
+                  <div>
+                    <div class="small muted">Персональный ключ лаунчера (выдаётся 1 раз навсегда)</div>
+                    <strong class="mono" style="font-size:14px;letter-spacing:.04em">${esc(u.launcherKey)}</strong>
+                  </div>
+                  <button class="btn btn-sm" type="button" data-copy-launcher-key="${esc(u.launcherKey)}">Копировать</button>
+                </div>`
+              : ""
+          }
           <div class="row">
             ${
               acc.active
@@ -1311,6 +1322,12 @@ document.addEventListener("click", async (e) => {
     const next = banBtn.dataset.curBan !== "1";
     await api(`/api/admin/users/${banBtn.dataset.toggleBan}/ban`, { method: "POST", body: JSON.stringify({ banned: next }) });
     toast(next ? "Заблокирован" : "Разблокирован"); render(); return;
+  }
+
+  const copyLKeyBtn = e.target.closest("[data-copy-launcher-key]");
+  if (copyLKeyBtn) {
+    navigator.clipboard?.writeText(copyLKeyBtn.dataset.copyLauncherKey || "").then(() => toast("Ключ скопирован", "ok"));
+    return;
   }
 
   const delKeyBtn = e.target.closest("[data-del-key]");
