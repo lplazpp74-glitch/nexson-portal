@@ -81,6 +81,7 @@ function toast(msg, type = "ok") {
 async function api(url, opts = {}) {
   const res = await fetch(url, {
     credentials: "include",
+    cache: "no-store",
     headers: { "Content-Type": "application/json", ...(opts.headers || {}) },
     ...opts,
   });
@@ -91,15 +92,14 @@ async function api(url, opts = {}) {
 
 function navigate(path, opts = {}) {
   const deviceCode = new URLSearchParams(location.search).get("device");
-  if (deviceCode && ["/login","/register"].includes(path)) path += "?device=" + encodeURIComponent(deviceCode);
+  if (deviceCode && ["/login", "/register"].includes(path)) path += "?device=" + encodeURIComponent(deviceCode);
   if (opts.adminTab) state.adminTab = opts.adminTab;
-  if (window.location.pathname + window.location.search !== path) {
-    history.pushState({}, "", path);
-  }
+  const changed = window.location.pathname + window.location.search !== path;
+  if (changed) history.pushState({}, "", path);
   state.route = window.location.pathname;
-  render().then(() => {
-    if (location.hash === "#pricing") document.getElementById("pricing")?.scrollIntoView();
-    else window.scrollTo(0,0);
+  render({ animateRoute: changed }).then(() => {
+    if (location.hash === "#pricing") document.getElementById("pricing")?.scrollIntoView({ behavior: "smooth" });
+    else window.scrollTo({ top: 0, behavior: "instant" });
   });
 }
 
@@ -159,78 +159,105 @@ function renderHome() {
 
   return `
     <div class="page-view">
-      <section class="hero" data-scene="${landscape}">
-        <div class="landscape" aria-hidden="true"><div class="shoot"></div></div>
-        <div class="intro">
-          <span class="edition"><i></i> MINECRAFT 1.21.11 <b>✦</b> FABRIC</span>
-          <h1>Nexson<span>Client</span></h1>
-          <p class="hero-sub">Собери свой HUD, сохрани настройки в облаке и пригласи друзей в игру.</p>
+      <section class="hero">
+        <div class="hero-beam" aria-hidden="true"></div>
+        <div class="hero-content stagger">
+          <span class="edition"><i></i> MINECRAFT 1.21.11 · FABRIC</span>
+          <h1>Nexson <span>Client</span></h1>
+          <p class="hero-sub">Чистый чёрный интерфейс, персональная Neura GRU, облачные конфиги и мгновенные обновления через единый лаунчер.</p>
           <div class="row" style="gap:10px">
             ${
               canDownload
                 ? `<a href="/download/launcher.exe" class="btn btn-primary">Скачать лаунчер (.exe)</a>`
-                : `<a href="${user ? "/profile" : "/register"}" data-link class="btn btn-primary">${user ? "Личный кабинет" : "Играть бесплатно ↗"}</a>`
+                : `<a href="${user ? "/profile" : "/register"}" data-link class="btn btn-primary">${user ? "Личный кабинет →" : "Попробовать 2 часа бесплатно →"}</a>`
             }
             <a href="#pricing" class="btn">Тарифы</a>
             ${user?.role === "owner" ? `<a href="/admin" data-link class="btn btn-ok">Выложить обновление</a>` : ""}
           </div>
-          <div class="trial">${!user ? "2 часа бесплатно после регистрации" : "Версия клиента · "+esc(s.clientVersion || "—")}</div>
+          <div class="hero-metrics">
+            <div class="hero-metric">
+              <strong class="mono">${s.clientVersion ? "v" + esc(s.clientVersion) : "1.21.11"}</strong>
+              <span>КЛИЕНТ</span>
+            </div>
+            <div class="hero-metric">
+              <strong class="mono">${s.launcherVersion ? "v" + esc(s.launcherVersion) : "v2.0"}</strong>
+              <span>ЛАУНЧЕР</span>
+            </div>
+            <div class="hero-metric">
+              <strong>2 часа</strong>
+              <span>БЕСПЛАТНЫЙ ТЕСТ</span>
+            </div>
+            <div class="hero-metric">
+              <strong>Cloud + HWID</strong>
+              <span>ЗАЩИТА И КОНФИГИ</span>
+            </div>
+          </div>
         </div>
-        <button type="button" class="scene-switch" aria-label="Сменить пейзаж" title="Сменить пейзаж">
-          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="4" width="20" height="16" rx="4"/><circle cx="8" cy="10" r="2"/><path d="m3 17 5-3 3 2 5-6 6 6"/></svg>
-          <span aria-live="polite">${sceneLabel()}</span> <b>⇄</b>
-        </button>
+
+        <div class="hero-visual" aria-hidden="true">
+          <div class="obsidian-orb">
+            <div class="orb-ring"></div>
+            <div class="orb-ring r2"></div>
+            <div class="orb-ring r3"></div>
+            <div class="orb-core">
+              <img src="/gem.svg" alt="" />
+            </div>
+          </div>
+        </div>
+
+        <div class="scene-tag">NEXSON NOIR // ${s.clientVersion ? "V" + esc(s.clientVersion) : "FABRIC 1.21.11"}</div>
       </section>
-      <section class="section">
+      <section class="section reveal">
         <div class="section-head">
           <div>
             <h2 class="title-chrome">Возможности клиента</h2>
+            <p>Всё собрано под скорость, контроль и плавность на 1.21.11 Fabric</p>
           </div>
           <a href="/scripts" data-link class="guide">Скрипты и команды ↗</a>
         </div>
-        <div class="grid-4 features">
+        <div class="grid-4 features stagger">
           ${[
-            ["M3 4h18v16H3z M3 10h18 M10 10v10","Свой интерфейс","Расставь элементы HUD и подбери цвета под свой стиль."],
+            ["M3 4h18v16H3z M3 10h18 M10 10v10","Свой интерфейс","Расставь элементы HUD и настрой чёрный ClickGUI под свой стиль."],
             ["M3 18a10 10 0 1 1 18 0 M12 14l5-6 M10 16a2 2 0 1 0 4 0a2 2 0 1 0-4 0","Оптимизация","Подбери режим графики под мощность своего ПК."],
             ["M7 18H6a5 5 0 0 1 0-10 7 7 0 0 1 13 2 4 4 0 0 1 0 8h-2 M12 21V12m-4 4 4-4 4 4","Облако","Переноси конфиги между игрой и лаунчером по одному UID."],
             ["M4 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2 M10 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M17 4q6 3 0 6 M18 14q4 1 3 6","Друзья","Зови друзей на сервер и отмечай места для группы."]
-          ].map(([d,title,description])=>`<article class="card card-hover"><div class="icon-box"><svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg></div><strong>${title}</strong><p>${description}</p></article>`).join("")}
+          ].map(([d,title,description])=>`<article class="card card-hover"><div class="icon-box"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg></div><strong>${title}</strong><p>${description}</p></article>`).join("")}
         </div>
       </section>
 
-      <section class="section">
+      <section class="section reveal">
         <div class="section-head">
           <div>
             <h2 class="title-chrome">Как начать играть</h2>
             <p>Первые два часа после регистрации бесплатны.</p>
           </div>
         </div>
-        <div class="grid-3">
-          <div class="card">
+        <div class="grid-3 stagger">
+          <div class="card card-hover">
             <div class="step-num">ШАГ 01</div>
             <strong>Создай аккаунт</strong>
             <p class="small muted" style="margin:6px 0 0;line-height:1.55">
-              После регистрации тебе сразу даётся 2 часа бесплатного теста, чтобы проверить клиент.
+              После регистрации тебе сразу даётся 2 часа бесплатного теста и персональный ключ входа.
             </p>
           </div>
-          <div class="card">
+          <div class="card card-hover">
             <div class="step-num">ШАГ 02</div>
             <strong>Скачай лаунчер</strong>
             <p class="small muted" style="margin:6px 0 0;line-height:1.55">
               Открой профиль и скачай <span class="mono">NexonLauncher.exe</span>. Он сам скачает клиент и Fabric 1.21.11.
             </p>
           </div>
-          <div class="card">
+          <div class="card card-hover">
             <div class="step-num">ШАГ 03</div>
             <strong>Войди и играй</strong>
             <p class="small muted" style="margin:6px 0 0;line-height:1.55">
-              Авторизуйся в лаунчере по логину/паролю или кнопкой через сайт — обновления прилетают сами.
+              Авторизуйся по логину, ключу <span class="mono">NXN</span> или в 1 клик через сайт — обновления прилетают сами.
             </p>
           </div>
         </div>
       </section>
 
-      <section class="section" id="pricing">
+      <section class="section reveal" id="pricing">
         <div class="section-head">
           <div>
             <h2 class="title-chrome">Тарифы подписки</h2>
@@ -238,7 +265,7 @@ function renderHome() {
           </div>
           ${betaPrice > 0 ? `<span class="pill">Доступ Beta: +${betaPrice} ₽</span>` : `<span class="pill">Beta временно закрыта</span>`}
         </div>
-        <div class="grid-3">
+        <div class="grid-3 stagger">
           ${(s.settings?.plans || [])
             .map(
               (p) => `
@@ -256,7 +283,7 @@ function renderHome() {
             )
             .join("")}
         </div>
-        <div class="card" style="margin-top:14px">
+        <div class="card card-hover" style="margin-top:16px">
           <div class="between">
             <div>
               <strong>Доступ к Beta-обновлениям</strong>
@@ -269,7 +296,7 @@ function renderHome() {
         </div>
       </section>
 
-      <section class="section">
+      <section class="section reveal">
         <div class="section-head">
           <div>
             <h2 class="title-chrome">Последние обновления</h2>
@@ -277,7 +304,7 @@ function renderHome() {
           </div>
           <a href="/changelog" data-link class="btn btn-sm">Вся история →</a>
         </div>
-        <div class="grid-2">
+        <div class="grid-2 stagger">
           ${(s.changelog || []).slice(0, 4).map(renderChangelogCard).join("")}
         </div>
       </section>
@@ -287,17 +314,23 @@ function renderHome() {
 
 function renderChangelogCard(entry) {
   return `
-    <article class="card">
+    <article class="card card-hover">
       <div class="between" style="margin-bottom:10px">
         <div class="row" style="gap:8px">
           <span class="pill">${entry.kind === "client" ? "Клиент" : "Лаунчер"}</span>
           <strong class="mono">v${esc(entry.version)}</strong>
-          ${entry.beta ? `<span class="pill pill-warn">Beta</span>` : ""}
+          ${
+            entry.bothChannels || entry.channel === "stable+beta"
+              ? `<span class="pill pill-ok">Stable + Beta</span>`
+              : entry.beta
+              ? `<span class="pill pill-warn">Beta</span>`
+              : ""
+          }
         </div>
         <span class="small muted">${fmtDate(entry.date)}</span>
       </div>
-      ${entry.beta ? `<div class="small" style="color:var(--warn);margin-bottom:8px">Это бета-тестирование. Возможны ошибки.</div>` : ""}
-      <ul style="margin:0;padding-left:18px;color:var(--muted);font-size:13px;line-height:1.6">
+      ${entry.beta && !entry.bothChannels ? `<div class="small" style="color:var(--warn);margin-bottom:8px">Это бета-тестирование. Возможны ошибки.</div>` : ""}
+      <ul style="margin:0;padding-left:18px;color:var(--muted);font-size:13px;line-height:1.65">
         ${(entry.changes || []).map((c) => `<li>${esc(c)}</li>`).join("")}
       </ul>
     </article>
@@ -641,21 +674,19 @@ async function renderAdminPage() {
           .join("")}
       </div>
 
-      <div class="grid-2">
+      <div class="grid-2 stagger">
         <div class="card">
           <h3 style="margin:0 0 6px;font-size:16px">1. Выложить патч клиента (.zip до 120 МБ)</h3>
-          <p class="small muted" style="margin:0 0 14px">Файл <span class="mono">nexon-patch-update.zip</span> (~6 МБ). Патч и EXE хранятся в Neon. Сервер сам посчитает SHA-256 и обновит манифест для всех лаунчеров.</p>
+          <p class="small muted" style="margin:0 0 14px">Файл <span class="mono">nexon-patch-update.zip</span> (~6–9 МБ). Можно выбрать сразу оба канала — файл сохранится в Neon один раз и обновит оба.</p>
           <form id="patchUploadForm">
-            <div class="grid-2" style="gap:10px">
-              <div class="field">
-                <label>Канал</label>
-                <select class="select" name="slot">
-                  <option value="client_stable">Обычный (Stable)</option>
-                  <option value="client_beta">Бета (Beta)</option>
-                </select>
+            <div class="field">
+              <label>Каналы публикации (можно выбрать оба сразу)</label>
+              <div class="channel-picks">
+                <label class="channel-chip"><input type="checkbox" name="slots" value="client_stable" checked /><span>Обычный (Stable)</span></label>
+                <label class="channel-chip is-beta"><input type="checkbox" name="slots" value="client_beta" checked /><span>Бета (Beta)</span></label>
               </div>
-              <div class="field"><label>Версия (напр. 3.8.1)</label><input class="input" name="version" required placeholder="3.8.1" /></div>
             </div>
+            <div class="field"><label>Версия (напр. 3.8.1)</label><input class="input" name="version" required placeholder="3.8.1" /></div>
             <div class="field"><label>Что нового (каждое изменение с новой строки)</label><textarea class="textarea" name="changelog" placeholder="Обновили Neura и ClickGUI"></textarea></div>
             <div class="dropzone" style="margin-bottom:12px">
               <div class="small" style="margin-bottom:6px">Выберите <span class="mono">.zip</span> патч клиента:</div>
@@ -669,19 +700,17 @@ async function renderAdminPage() {
 
         <div class="card">
           <h3 style="margin:0 0 6px;font-size:16px">2. Выложить лаунчер (.exe)</h3>
-          <p class="small muted" style="margin:0 0 14px">Файл <span class="mono">NexonLauncher.exe</span> (~14 МБ). Сразу станет доступен по кнопке «Скачать лаунчер» на сайте.</p>
+          <p class="small muted" style="margin:0 0 14px">Файл <span class="mono">NexonLauncher.exe</span> (~14 МБ). Можно отметить сразу Stable и Beta, чтобы не загружать дважды.</p>
           <form id="launcherUploadForm">
-            <div class="grid-2" style="gap:10px">
-              <div class="field">
-                <label>Канал</label>
-                <select class="select" name="slot">
-                  <option value="launcher_stable">Обычный (Stable)</option>
-                  <option value="launcher_beta">Бета (Beta)</option>
-                </select>
+            <div class="field">
+              <label>Каналы публикации (можно выбрать оба сразу)</label>
+              <div class="channel-picks">
+                <label class="channel-chip"><input type="checkbox" name="slots" value="launcher_stable" checked /><span>Обычный (Stable)</span></label>
+                <label class="channel-chip is-beta"><input type="checkbox" name="slots" value="launcher_beta" checked /><span>Бета (Beta)</span></label>
               </div>
-              <div class="field"><label>Версия (напр. 2.0.1)</label><input class="input" name="version" required placeholder="2.0.1" /></div>
             </div>
-            <div class="field"><label>Что нового в лаунчере</label><textarea class="textarea" name="changelog" placeholder="Вход по логину/паролю и через сайт"></textarea></div>
+            <div class="field"><label>Версия (напр. 2.0.4)</label><input class="input" name="version" required placeholder="2.0.4" /></div>
+            <div class="field"><label>Что нового в лаунчере</label><textarea class="textarea" name="changelog" placeholder="Вход по логину/паролю, ключу и через сайт"></textarea></div>
             <div class="dropzone" style="margin-bottom:12px">
               <div class="small" style="margin-bottom:6px">Выберите <span class="mono">.exe</span> файл лаунчера:</div>
               <input type="file" name="file" accept=".exe" required />
@@ -736,27 +765,34 @@ async function renderAdminPage() {
       </div>
     `;
   } else if (tab === "users") {
+    const allUsers = Array.isArray(overview.users) ? overview.users : [];
     bodyHtml = `
       <div class="card">
         <div class="between" style="margin-bottom:14px;gap:10px;flex-wrap:wrap">
-          <h3 style="margin:0;font-size:16px">Пользователи и подписки</h3>
+          <div class="row" style="gap:10px">
+            <h3 style="margin:0;font-size:16px">Пользователи и подписки</h3>
+            <span class="pill" id="adminUsersCount">Всего: ${allUsers.length}</span>
+          </div>
           <div class="row" style="gap:8px">
-            <input class="input" id="adminUserSearch" placeholder="Поиск по нику, email, UID..." style="max-width:250px" />
+            <input class="input" id="adminUserSearch" placeholder="Поиск по нику, email, UID, ключу..." style="max-width:260px" autocomplete="off" />
             <button class="btn btn-sm" id="adminRefreshUsersBtn" type="button">Обновить</button>
           </div>
         </div>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>UID / Аккаунт</th><th>Подписка</th><th>Beta</th><th>HWID</th><th>Роль</th><th>Действия</th></tr></thead>
+            <thead><tr><th>UID / Аккаунт</th><th>Подписка</th><th>Beta</th><th>HWID / Ключ</th><th>Роль</th><th>Действия</th></tr></thead>
             <tbody id="adminUsersBody">
-              ${overview.users
+              ${allUsers
                 .map(
                   (u) => `
-                <tr data-user-search="${esc((u.uid + " " + u.username + " " + u.email).toLowerCase())}">
+                <tr data-user-search="${esc((u.uid + " " + u.username + " " + u.email + " " + (u.launcherKey || "")).toLowerCase())}">
                   <td><strong>#${u.uid} ${esc(u.username)}</strong><div class="small muted">${esc(u.email)}</div></td>
                   <td><span class="pill ${u.access.active ? "pill-ok" : ""}">${esc(u.access.planLabel)}</span><div class="small muted">${esc(fmtRemaining(u.access))}</div></td>
                   <td>${u.access.beta ? '<span class="pill pill-ok">Да</span>' : '<span class="small muted">Нет</span>'}</td>
-                  <td class="mono small">${u.hwidBound ? esc(u.hwidMasked) : "—"}</td>
+                  <td class="mono small">
+                    <div>${u.hwidBound ? esc(u.hwidMasked) : "—"}</div>
+                    ${u.launcherKey ? `<div class="muted" style="font-size:11px;margin-top:2px;cursor:pointer" data-copy-launcher-key="${esc(u.launcherKey)}" title="Нажмите, чтобы скопировать ключ">${esc(u.launcherKey)}</div>` : ""}
+                  </td>
                   <td class="small">${esc(u.role)}</td>
                   <td>
                     <div class="row" style="gap:6px">
@@ -1021,6 +1057,8 @@ function bindXhrUpload(formId, endpointBuilder, barWrapId, barId, statusId) {
     e.preventDefault();
     const file = form.file.files?.[0];
     if (!file) return;
+    const endpoint = endpointBuilder(form, file);
+    if (!endpoint) return;
     const barWrap = document.getElementById(barWrapId);
     const bar = document.getElementById(barId);
     const st = document.getElementById(statusId);
@@ -1030,7 +1068,7 @@ function bindXhrUpload(formId, endpointBuilder, barWrapId, barId, statusId) {
     const startedAt = Date.now();
 
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", endpointBuilder(form, file));
+    xhr.open("POST", endpoint);
     xhr.withCredentials = true;
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable) {
@@ -1074,10 +1112,37 @@ function scriptsPage() {
     ${[["friends","Список друзей"],["requests","Входящие заявки"],["party","Участники группы"],["config","Мои и доступные конфиги"]].map(([cmd,label])=>`<p class="between"><code>/nexsoncloud ${cmd}</code>${label}</p>`).join("")}</article></div>`;
 }
 
-async function render() {
+let revealObserver = null;
+function initScrollReveals() {
+  if (revealObserver) revealObserver.disconnect();
+  const els = document.querySelectorAll(".reveal");
+  if (!els.length) return;
+  if (!("IntersectionObserver" in window)) {
+    els.forEach((el) => el.classList.add("is-visible"));
+    return;
+  }
+  revealObserver = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          entry.target.classList.add("is-visible");
+          revealObserver.unobserve(entry.target);
+        }
+      }
+    },
+    { threshold: 0.08, rootMargin: "0px 0px -30px 0px" }
+  );
+  els.forEach((el) => revealObserver.observe(el));
+}
+
+async function render(opts = {}) {
   const id = ++renderId;
   renderHeader();
   const r = state.route;
+  if (opts.animateRoute && root.innerHTML) {
+    root.classList.add("page-leaving");
+    await new Promise((res) => setTimeout(res, 110));
+  }
   let html = "";
   if (r === "/" || r === "") html = renderHome();
   else if (r === "/scripts") html = scriptsPage();
@@ -1091,9 +1156,18 @@ async function render() {
   else html = renderHome();
 
   if (id !== renderId) return;
-  root.innerHTML = html;
-  root.dataset.route = r;
-  bindDynamicEvents();
+  const commitDom = () => {
+    root.classList.remove("page-leaving");
+    root.innerHTML = html;
+    root.dataset.route = r;
+    bindDynamicEvents();
+    initScrollReveals();
+  };
+  if (opts.animateRoute && typeof document.startViewTransition === "function") {
+    document.startViewTransition(commitDom);
+  } else {
+    commitDom();
+  }
 }
 
 function bindDynamicEvents() {
@@ -1199,7 +1273,15 @@ function bindDynamicEvents() {
 
   document.getElementById("adminUserSearch")?.addEventListener("input", (e) => {
     const q = e.target.value.trim().toLowerCase();
-    document.querySelectorAll("#adminUsersBody tr").forEach((tr) => tr.classList.toggle("hidden", q && !tr.dataset.userSearch.includes(q)));
+    const rows = document.querySelectorAll("#adminUsersBody tr");
+    let visible = 0;
+    rows.forEach((tr) => {
+      const hide = Boolean(q && !tr.dataset.userSearch.includes(q));
+      tr.classList.toggle("hidden", hide);
+      if (!hide) visible++;
+    });
+    const badge = document.getElementById("adminUsersCount");
+    if (badge) badge.textContent = q ? `Найдено: ${visible} из ${rows.length}` : `Всего: ${rows.length}`;
   });
 
   document.getElementById("genKeysForm")?.addEventListener("submit", async (e) => {
@@ -1253,21 +1335,21 @@ function bindDynamicEvents() {
     } catch (err) { toast(err.message, "err"); }
   });
 
-  // Upload handlers for Patch, Launcher, and 300MB Heavy Archive!
-  bindXhrUpload(
-    "patchUploadForm",
-    (f) => `/api/admin/releases/upload?${new URLSearchParams({ slot: f.slot.value, version: f.version.value, changelog: f.changelog.value })}`,
-    "patchBarWrap",
-    "patchBar",
-    "patchStatus"
-  );
-  bindXhrUpload(
-    "launcherUploadForm",
-    (f) => `/api/admin/releases/upload?${new URLSearchParams({ slot: f.slot.value, version: f.version.value, changelog: f.changelog.value })}`,
-    "launcherBarWrap",
-    "launcherBar",
-    "launcherStatus"
-  );
+  // Upload handlers for Patch & Launcher (supports selecting Stable, Beta, or BOTH simultaneously!)
+  const buildMultiSlotUrl = (f) => {
+    const checked = Array.from(f.querySelectorAll('input[name="slots"]:checked')).map((el) => el.value);
+    if (!checked.length) {
+      toast("Выберите хотя бы один канал (Stable или Beta)", "err");
+      return null;
+    }
+    return `/api/admin/releases/upload?${new URLSearchParams({
+      slots: checked.join(","),
+      version: f.version.value,
+      changelog: f.changelog.value,
+    })}`;
+  };
+  bindXhrUpload("patchUploadForm", buildMultiSlotUrl, "patchBarWrap", "patchBar", "patchStatus");
+  bindXhrUpload("launcherUploadForm", buildMultiSlotUrl, "launcherBarWrap", "launcherBar", "launcherStatus");
   document.getElementById("heavyUrlForm")?.addEventListener("submit", async (e) => {
     e.preventDefault();
     try {
@@ -1425,7 +1507,15 @@ document.addEventListener("submit", async (e) => {
   }
 });
 
-window.addEventListener("popstate", () => { state.route = window.location.pathname; render(); });
+document.addEventListener("pointermove", (e) => {
+  const card = e.target.closest?.(".card");
+  if (!card) return;
+  const rect = card.getBoundingClientRect();
+  card.style.setProperty("--mx", `${e.clientX - rect.left}px`);
+  card.style.setProperty("--my", `${e.clientY - rect.top}px`);
+}, { passive: true });
+
+window.addEventListener("popstate", () => { state.route = window.location.pathname; render({ animateRoute: true }); });
 
 setInterval(() => {
   const el = document.getElementById("liveSubTimer");

@@ -495,17 +495,18 @@ const server = http.createServer(async (req, res) => {
         cloudPrivacy: { showOnline: true, showServer: true, showMode: true },
         createdAt: nowIso,
       };
+      store.ensurePersonalKey(user, false);
       store.state.users.push(user);
       store.logEvent("register", `Новый аккаунт UID ${user.uid} (${username}) — выдан пробный период 2 ч`, {
         uid: user.uid,
       });
-      store.save();
+      await store.save();
 
       const token = signToken({ kind: "web", sub: user.id, uid: user.uid }, SESSION_SECRET);
       return sendJson(
         res,
         201,
-        { ok: true, user: store.serializeUser(user) },
+        { ok: true, user: store.serializeUser(user, false) },
         { "Set-Cookie": makeCookie("nxn_web", token, 60 * 60 * 24 * 14) }
       );
     }
@@ -593,7 +594,7 @@ const server = http.createServer(async (req, res) => {
         code,
         plan: keyObj.plan,
       });
-      store.save();
+      await store.save();
 
       return sendJson(res, 200, {
         ok: true,
@@ -611,7 +612,7 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 400, { ok: false, message: "Поддерживаются только PNG, JPG или WEBP" });
       }
       user.avatarUrl = dataUrl;
-      store.save();
+      await store.save();
       return sendJson(res, 200, { ok: true, user: store.serializeUser(user) });
     }
 
@@ -624,7 +625,7 @@ const server = http.createServer(async (req, res) => {
         showServer: Boolean(body.showServer),
         showMode: Boolean(body.showMode),
       };
-      store.save();
+      await store.save();
       return sendJson(res, 200, { ok: true, cloudPrivacy: user.cloudPrivacy });
     }
 
@@ -695,7 +696,7 @@ const server = http.createServer(async (req, res) => {
         existing.config = body.config;
         existing.nickname = cs.user.username;
         existing.updated_at = now;
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true, id: existing.id, name: existing.name });
       }
       const entry = {
@@ -708,7 +709,7 @@ const server = http.createServer(async (req, res) => {
         config: body.config,
       };
       store.state.cloudConfigs.unshift(entry);
-      store.save();
+      await store.save();
       return sendJson(res, 200, { ok: true, id: entry.id, name: entry.name });
     }
 
@@ -731,7 +732,7 @@ const server = http.createServer(async (req, res) => {
           return sendJson(res, 403, { ok: false, message: "Удалить можно только свой конфиг" });
         }
         store.state.cloudConfigs.splice(idx, 1);
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true });
       }
     }
@@ -796,7 +797,7 @@ const server = http.createServer(async (req, res) => {
         uid: user.uid,
         purchaseId: purchase.id,
       });
-      store.save();
+      await store.save();
       return sendJson(res, 201, { ok: true, purchase });
     }
 
@@ -842,7 +843,7 @@ const server = http.createServer(async (req, res) => {
         updatedAt: new Date().toISOString(),
       };
       store.state.tickets.unshift(ticket);
-      store.save();
+      await store.save();
       return sendJson(res, 201, { ok: true, ticket });
     }
 
@@ -860,7 +861,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       ticket.status = body.reopen ? "open" : "closed";
       ticket.updatedAt = new Date().toISOString();
-      store.save();
+      await store.save();
       return sendJson(res, 200, { ok: true, ticket });
     }
 
@@ -887,7 +888,7 @@ const server = http.createServer(async (req, res) => {
         at: new Date().toISOString(),
       });
       ticket.updatedAt = new Date().toISOString();
-      store.save();
+      await store.save();
       return sendJson(res, 200, { ok: true, ticket });
     }
 
@@ -948,7 +949,7 @@ const server = http.createServer(async (req, res) => {
         uid: user.uid,
         launcherVersion: body.launcherVersion || "unknown",
       });
-      store.save();
+      await store.save();
       return sendJson(res, 200, buildLauncherProfilePayload(user, sessionToken, req));
     }
 
@@ -970,7 +971,7 @@ const server = http.createServer(async (req, res) => {
         approvedUserId: null,
         expiresAtMs,
       });
-      store.save();
+      await store.save();
       const baseUrl = getPublicBaseUrl(req);
       return sendJson(res, 200, {
         ok: true,
@@ -999,7 +1000,7 @@ const server = http.createServer(async (req, res) => {
       store.logEvent("launcher_web_auth", `Подтверждён авто-вход лаунчера через сайт для UID ${user.uid} (${user.username})`, {
         uid: user.uid,
       });
-      store.save();
+      await store.save();
       return sendJson(res, 200, { ok: true, message: "Вход подтверждён! Можно вернуться в лаунчер." });
     }
 
@@ -1020,7 +1021,7 @@ const server = http.createServer(async (req, res) => {
       }
       const user = store.findUserById(entry.approvedUserId);
       store.state.deviceCodes.splice(idx, 1);
-      store.save();
+      await store.save();
       if (!user) {
         return sendJson(res, 404, { ok: false, code: "ACCOUNT_NOT_FOUND", message: "Аккаунт не найден" });
       }
@@ -1111,7 +1112,7 @@ const server = http.createServer(async (req, res) => {
       store.logEvent("download_heavy", `Скачивание тяжёлых ресурсов (${slot?.version || "?"}) для UID ${session.user.uid}`, {
         uid: session.user.uid,
       });
-      store.save();
+      await store.save();
       return await serveDownloadSlot(req, res, slot, slot?.originalName || "nexon-client-release.zip");
     }
 
@@ -1129,7 +1130,7 @@ const server = http.createServer(async (req, res) => {
       store.logEvent("download_client", `Скачивание клиента (${slot?.version || "?"}) для UID ${session.user.uid}`, {
         uid: session.user.uid,
       });
-      store.save();
+      await store.save();
       return await serveDownloadSlot(req, res, slot, "nexon-client.zip");
     }
 
@@ -1148,7 +1149,7 @@ const server = http.createServer(async (req, res) => {
       store.logEvent("download_launcher", `Скачивание лаунчера (${slot?.version || "?"}) для UID ${user.uid}`, {
         uid: user.uid,
       });
-      store.save();
+      await store.save();
       return await serveDownloadSlot(req, res, slot, "NexonLauncher.exe");
     }
 
@@ -1179,7 +1180,15 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (method === "GET" && pathname === "/api/admin/overview") {
-        const users = store.state.users.map((u) => store.serializeUser(u));
+        await store.syncFromPg();
+        let keysGenerated = false;
+        const users = [...store.state.users]
+          .sort((a, b) => Number(a.uid || 0) - Number(b.uid || 0))
+          .map((u) => {
+            if (!u.launcherKey) keysGenerated = true;
+            return store.serializeUser(u, false);
+          });
+        if (keysGenerated) await store.save();
         const activeSubs = users.filter((u) => u.access.active && !u.access.isTrial).length;
         const boundHwids = users.filter((u) => u.hwidBound).length;
         return sendJson(res, 200, {
@@ -1220,7 +1229,7 @@ const server = http.createServer(async (req, res) => {
         const betaPrice = Number(body.betaPriceRub);
         store.state.settings.betaPriceRub = Number.isFinite(betaPrice) && betaPrice >= 0 ? Math.round(betaPrice) : 0;
         store.logEvent("settings", `Обновлена цена Beta: ${store.state.settings.betaPriceRub} ₽`);
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true, settings: store.state.settings });
       }
 
@@ -1242,7 +1251,7 @@ const server = http.createServer(async (req, res) => {
           });
           store.logEvent("sub_grant", `Обновлена подписка для UID ${user.uid} (${user.username})`, { uid: user.uid });
         }
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true, user: store.serializeUser(user) });
       }
 
@@ -1254,7 +1263,7 @@ const server = http.createServer(async (req, res) => {
         const body = await readJsonBody(req);
         user.role = body.role === "support" ? "support" : "user";
         store.logEvent("role", `Роль UID ${user.uid} изменена на ${user.role}`, { uid: user.uid });
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true, user: store.serializeUser(user) });
       }
 
@@ -1265,7 +1274,7 @@ const server = http.createServer(async (req, res) => {
         user.hwid = null;
         user.hwidBoundAt = null;
         store.logEvent("hwid_reset", `Сброшен HWID для UID ${user.uid} (${user.username})`, { uid: user.uid });
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true, user: store.serializeUser(user) });
       }
 
@@ -1280,7 +1289,7 @@ const server = http.createServer(async (req, res) => {
         store.logEvent(user.banned ? "ban" : "unban", `${user.banned ? "Бан" : "Разбан"} UID ${user.uid} (${user.username})`, {
           uid: user.uid,
         });
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true, user: store.serializeUser(user) });
       }
 
@@ -1310,7 +1319,7 @@ const server = http.createServer(async (req, res) => {
           created.push(k);
         }
         store.logEvent("keys_gen", `Сгенерировано ключей: ${count} (${getPlanLabel(plan)})`, { count, plan });
-        store.save();
+        await store.save();
         return sendJson(res, 201, { ok: true, keys: created });
       }
 
@@ -1318,7 +1327,7 @@ const server = http.createServer(async (req, res) => {
       if (method === "DELETE" && keyDelMatch) {
         const code = decodeURIComponent(keyDelMatch[1]);
         store.state.keys = store.state.keys.filter((k) => k.code !== code);
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true });
       }
 
@@ -1331,7 +1340,7 @@ const server = http.createServer(async (req, res) => {
         if (pw.length < 6) return sendJson(res, 400, { ok: false, message: "Пароль не короче 6 символов" });
         user.passwordHash = hashPassword(pw);
         store.logEvent("password_reset", `Админ сбросил пароль UID ${user.uid} (${user.username})`, { uid: user.uid });
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true });
       }
 
@@ -1342,7 +1351,7 @@ const server = http.createServer(async (req, res) => {
         if (user.uid === 1) return sendJson(res, 400, { ok: false, message: "Нельзя удалить владельца UID 1" });
         store.state.users = store.state.users.filter((u) => u.id !== user.id);
         store.logEvent("user_delete", `Удалён аккаунт UID ${user.uid} (${user.username})`, { uid: user.uid });
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true });
       }
 
@@ -1354,7 +1363,7 @@ const server = http.createServer(async (req, res) => {
           if (plan && Number.isFinite(price) && price >= 0) plan.priceRub = price;
         }
         store.logEvent("plans", "Обновлены цены тарифов");
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true, settings: store.state.settings });
       }
 
@@ -1366,7 +1375,7 @@ const server = http.createServer(async (req, res) => {
         if (rel.fileName) fs.rm(path.join(store.uploadsDir, path.basename(rel.fileName)), { force: true }, () => {});
         store.state.releases[slotKey] = null;
         store.logEvent("release_delete", `Снят с публикации слот ${slotKey} v${rel.version}`, { slotKey });
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true });
       }
 
@@ -1376,7 +1385,7 @@ const server = http.createServer(async (req, res) => {
         store.state.changelog = store.state.changelog.filter((c) => c.id !== clogDelMatch[1]);
         if (store.state.changelog.length === before) return sendJson(res, 404, { ok: false, message: "Запись не найдена" });
         store.logEvent("changelog_delete", "Удалена запись из истории обновлений");
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true });
       }
 
@@ -1388,7 +1397,7 @@ const server = http.createServer(async (req, res) => {
         }
         store.state = { ...store._defaultState(), ...snap };
         store.logEvent("restore", "База восстановлена из бэкапа");
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true, users: store.state.users.length });
       }
 
@@ -1422,7 +1431,7 @@ const server = http.createServer(async (req, res) => {
         } else {
           store.logEvent("purchase_reject", `Отклонена заявка #${purchase.id} (UID ${purchase.uid})`);
         }
-        store.save();
+        await store.save();
         return sendJson(res, 200, { ok: true, purchase });
       }
 
@@ -1454,21 +1463,28 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 200, { ok: true, release: entry });
       }
 
-      // Publish release by direct binary upload (computes SHA-256 & parses ZIP Central Directory)
+      // Publish release by direct binary upload (supports 1 or both channels: Stable + Beta at once)
       if (method === "POST" && pathname === "/api/admin/releases/upload") {
-        const slotKey = url.searchParams.get("slot") || "";
+        const allowedSlots = ["client_stable", "client_beta", "launcher_stable", "launcher_beta"];
+        const rawSlots = (url.searchParams.get("slots") || url.searchParams.get("slot") || "")
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const selectedSlots = [...new Set(rawSlots)];
         const version = (url.searchParams.get("version") || "").trim();
         const changelog = decodeURIComponent(url.searchParams.get("changelog") || "");
-        if (!["client_stable", "client_beta", "launcher_stable", "launcher_beta"].includes(slotKey)) {
-          return sendJson(res, 400, { ok: false, message: "Некорректный слот релиза" });
+        if (!selectedSlots.length || selectedSlots.some((s) => !allowedSlots.includes(s))) {
+          return sendJson(res, 400, { ok: false, message: "Выберите хотя бы один корректный канал (Stable или Beta)" });
+        }
+        const kind = selectedSlots[0].startsWith("client") ? "client" : "launcher";
+        if (selectedSlots.some((s) => (s.startsWith("client") ? "client" : "launcher") !== kind)) {
+          return sendJson(res, 400, { ok: false, message: "Нельзя смешивать слоты клиента и лаунчера" });
         }
         if (!version) return sendJson(res, 400, { ok: false, message: "Укажите версию" });
 
         const buf = await readRawBuffer(req, MAX_UPLOAD_BYTES);
         if (!buf.length) return sendJson(res, 400, { ok: false, message: "Файл пустой" });
 
-        const kind = slotKey.startsWith("client") ? "client" : "launcher";
-        const isBeta = slotKey.endsWith("beta");
         let sha256 = crypto.createHash("sha256").update(buf).digest("hex");
         let files = [];
 
@@ -1487,45 +1503,62 @@ const server = http.createServer(async (req, res) => {
           files = info.files;
         }
 
-        if (kind === "launcher" && buf.subarray(0,2).toString() !== "MZ")
-          return sendJson(res,400,{ok:false,message:"Ожидается файл лаунчера EXE"});
-        if (store.state.releases[slotKey]?.version === version && store.state.releases[slotKey]?.sha256 !== sha256)
-          return sendJson(res,409,{ok:false,message:"Измените номер версии для нового файла"});
+        if (kind === "launcher" && buf.subarray(0, 2).toString() !== "MZ") {
+          return sendJson(res, 400, { ok: false, message: "Ожидается файл лаунчера EXE" });
+        }
+
+        for (const slotKey of selectedSlots) {
+          if (store.state.releases[slotKey]?.version === version && store.state.releases[slotKey]?.sha256 !== sha256) {
+            return sendJson(res, 409, { ok: false, message: `Измените номер версии для нового файла (${slotKey})` });
+          }
+        }
+
         const artifact = await store.putArtifact(buf);
-        const entry = {
-          id: crypto.randomUUID(),
-          slot: slotKey,
-          kind,
-          version,
-          beta: isBeta,
-          externalUrl: null,
-          artifact,
-          sha256,
-          size: buf.length,
-          files,
-          changelog,
-          publishedAt: new Date().toISOString(),
-        };
-        store.state.releases[slotKey] = entry;
+        const publishedAt = new Date().toISOString();
+        const publishedEntries = [];
+
+        for (const slotKey of selectedSlots) {
+          const isBeta = slotKey.endsWith("beta");
+          const entry = {
+            id: crypto.randomUUID(),
+            slot: slotKey,
+            kind,
+            version,
+            beta: isBeta,
+            externalUrl: null,
+            artifact,
+            sha256,
+            size: buf.length,
+            files,
+            changelog,
+            publishedAt,
+          };
+          store.state.releases[slotKey] = entry;
+          publishedEntries.push(entry);
+        }
+
+        const hasStable = selectedSlots.some((s) => s.endsWith("stable"));
+        const hasBeta = selectedSlots.some((s) => s.endsWith("beta"));
         store.state.changelog.unshift({
-          id: entry.id,
+          id: publishedEntries[0].id,
           kind,
           version,
-          channel: isBeta ? "beta" : "stable",
-          beta: isBeta,
-          date: entry.publishedAt,
+          channel: hasStable && hasBeta ? "stable+beta" : hasBeta ? "beta" : "stable",
+          beta: hasBeta && !hasStable,
+          bothChannels: hasStable && hasBeta,
+          date: publishedAt,
           changes: changelog
             .split(/\r?\n/)
             .map((s) => s.replace(/^[-•*]\s*/, "").trim())
             .filter(Boolean),
         });
-        store.logEvent("release_publish", `Загружен релиз ${slotKey} v${version} (${(buf.length / 1048576).toFixed(2)} МБ)`, {
-          version,
-          slotKey,
-          filesCount: files.length,
-        });
+        store.logEvent(
+          "release_publish",
+          `Загружен релиз [${selectedSlots.join(", ")}] v${version} (${(buf.length / 1048576).toFixed(2)} МБ)`,
+          { version, slots: selectedSlots, filesCount: files.length }
+        );
         await store.save();
-        return sendJson(res, 200, { ok: true, release: entry });
+        return sendJson(res, 200, { ok: true, release: publishedEntries[0], releases: publishedEntries, slots: selectedSlots });
       }
     }
 
