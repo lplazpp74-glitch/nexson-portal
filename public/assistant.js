@@ -50,8 +50,8 @@ export function mountAssistant(host,uid,{esc,toast,js,open,example}){
     <select id="ai-history" aria-label="История диалогов"></select>
     <button type="button" class="btn" data-ai="new">＋ Новый чат</button>
     <button type="button" class="btn" data-ai="delete" title="Удалить диалог" aria-label="Удалить диалог">×</button></header>
-    <div class="ai-model"><select id="ai-mode" aria-label="Режим чата"><option value="fast">Мгновенный помощник + HUD</option><option value="hud">Только конструктор HUD</option></select>
-    <small id="ai-status" role="status">Работает мгновенно, без скачивания моделей и зависаний браузера.</small></div>
+    <div class="ai-model"><select id="ai-mode" aria-label="Режим чата"><option value="fast">GPT-6 Luna (онлайн, без лагов)</option><option value="hud">Конструктор HUD (офлайн)</option></select>
+    <small id="ai-status" role="status">Полноценная нейросеть на сервере, ничего не качает и не тормозит браузер.</small></div>
     <div class="ai-log" role="log" aria-label="Диалог"></div>
     <div class="ai-suggestions"></div>
     <form class="ai-form"><textarea aria-label="Сообщение для Мини-AI" maxlength="1600" rows="2" name="prompt" placeholder="Напиши сообщение…"></textarea>
@@ -97,22 +97,22 @@ export function mountAssistant(host,uid,{esc,toast,js,open,example}){
     chat.messages.push({role:"user",text});
     save();
 
-    const quick=localReply(text,previous,js);
-    if(quick){return finish(quick);}
     if(mode.value==="hud"){
+      const quick=localReply(text,previous,js);
+      if(quick)return finish(quick);
       return finish({text:"Укажи показатель для HUD, например «Зелёный FPS справа» или «Синий пинг слева»."});
     }
 
     busy=true;render();
     try{
-      const sysPrompt="Ты Мини-AI клиента Nexson для Minecraft 1.21.11 Fabric. Отвечай живо, понятно и по-русски. Для HUD виджетов давай блок ```json с полями metric (fps|ping|xyz|time|health), label, color (#hex), side (left|right). Для JS скриптов используй API: events.on('render2d', function(){ render.text('FPS '+client.fps(), 8, 64, 0xffffffff, 7); });";
+      const sysPrompt="Ты Мини-AI клиента Nexson для Minecraft 1.21.11 Fabric. Отвечай живо, понятно и по-русски. Если просят один HUD-виджет — дай блок ```json с полями metric (fps|ping|xyz|time|health), label, color (#hex), side (left|right). Если просят несколько показателей сразу (например пинг и фпс) или скрипт — пиши рабочий код в блоке ```js. Пример JS: events.on('render2d', function(){ render.text('FPS '+client.fps()+' | Ping '+client.ping(), 8, 64, 0xffffffff, 7); });";
       const context=chat.messages.slice(-10).map(m=>({role:m.role,content:m.text+(m.code?"\n"+m.code:"")}));
       let raw="";
       try{
         const pRes=await fetch("https://text.pollinations.ai/openai",{
           method:"POST",
           headers:{"Content-Type":"application/json"},
-          body:JSON.stringify({model:"openai",messages:[{role:"system",content:sysPrompt},...context],temperature:0.55}),
+          body:JSON.stringify({model:"openai-fast",messages:[{role:"system",content:sysPrompt},...context],temperature:0.5}),
           signal:AbortSignal.timeout(18000)
         });
         if(pRes.ok){
