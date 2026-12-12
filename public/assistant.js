@@ -105,11 +105,27 @@ export function mountAssistant(host,uid,{esc,toast,js,open,example}){
 
     busy=true;render();
     try{
-      const context=chat.messages.slice(-8).map(m=>({role:m.role,content:m.text+(m.code?"\n"+m.code:"")}));
-      const res=await fetch("/api/ai/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:context})});
-      const data=await res.json().catch(()=>({}));
-      if(!res.ok||!data.text)return finish({text:data.message||"Не удалось получить ответ от сервера."});
-      const raw=String(data.text);
+      const sysPrompt="Ты Мини-AI клиента Nexson для Minecraft 1.21.11 Fabric. Отвечай живо, понятно и по-русски. Для HUD виджетов давай блок ```json с полями metric (fps|ping|xyz|time|health), label, color (#hex), side (left|right). Для JS скриптов используй API: events.on('render2d', function(){ render.text('FPS '+client.fps(), 8, 64, 0xffffffff, 7); });";
+      const context=chat.messages.slice(-10).map(m=>({role:m.role,content:m.text+(m.code?"\n"+m.code:"")}));
+      let raw="";
+      try{
+        const pRes=await fetch("https://text.pollinations.ai/openai",{
+          method:"POST",
+          headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({model:"openai",messages:[{role:"system",content:sysPrompt},...context],temperature:0.55}),
+          signal:AbortSignal.timeout(18000)
+        });
+        if(pRes.ok){
+          const pData=await pRes.json().catch(()=>({}));
+          raw=String(pData.choices?.[0]?.message?.content||"").trim();
+        }
+      }catch{}
+      if(!raw){
+        const res=await fetch("/api/ai/chat",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:context})});
+        const data=await res.json().catch(()=>({}));
+        if(!res.ok||!data.text)return finish({text:data.message||"Не удалось получить ответ от нейросети."});
+        raw=String(data.text);
+      }
       const match=raw.match(/```(js|javascript|json)\s*\n([\s\S]*?)```/i);
       if(!match)return finish({text:raw});
       const kind=match[1].toLowerCase()==="json"?"hud":"js";
