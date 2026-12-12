@@ -827,7 +827,7 @@ const server = http.createServer(async (req, res) => {
         if (rateLimited(req,"community-"+user.uid,40,60000))
           return sendJson(res,429,{ok:false,message:"Подождите минуту"});
       }
-      const body=method==="GET" ? {} : await readJsonBody(req,500000);
+      const body=method==="GET" ? {} : await readJsonBody(req,1500000);
       return await community(store,user,method,url,body||{},(status,data)=>sendJson(res,status,data));
     }
 

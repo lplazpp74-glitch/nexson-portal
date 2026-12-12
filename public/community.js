@@ -191,7 +191,7 @@ export function bindCommunity(hub,api,esc,toast,uid){
       }
       if(form.id==="publish"){
         const file=data.get("file");
-        if(file && (!/\.nexon$/i.test(file.name)||file.size>131072))throw Error("Нужен файл .nexon до 128 КБ");
+        if(file && (!/\.nexon$/i.test(file.name)||file.size>1048576))throw Error("Нужен файл .nexon до 1 МБ");
         await post("publish",{title:data.get("title"),description:data.get("description"),kind:data.get("kind"),
           image:await cover(data.get("image")),code:file?await file.text():data.get("code")});
         toast("Опубликовано");if(n===epoch)await show(file?"config":"scripts");
