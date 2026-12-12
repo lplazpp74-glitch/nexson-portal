@@ -1149,12 +1149,16 @@ function bindDynamicEvents() {
   });
 
   document.getElementById("approveLauncherBtn")?.addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
     try {
-      const res = await api("/api/launcher/device/approve", { method: "POST", body: JSON.stringify({ code: e.currentTarget.dataset.code }) });
+      btn.disabled = true;
+      const res = await api("/api/launcher/device/approve", { method: "POST", body: JSON.stringify({ code: btn.dataset.code }) });
       toast(res.message || "Подтверждено!");
-      e.currentTarget.textContent = "✓ Готово — вернитесь в лаунчер";
-      e.currentTarget.disabled = true;
-    } catch (err) { toast(err.message, "err"); }
+      btn.textContent = "✓ Готово — вернитесь в лаунчер";
+    } catch (err) {
+      btn.disabled = false;
+      toast(err.message, "err");
+    }
   });
 
   document.getElementById("redeemKeyForm")?.addEventListener("submit", async (e) => {
