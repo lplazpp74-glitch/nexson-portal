@@ -32,7 +32,7 @@ const system="Ты Мини-AI клиента Nexson для Minecraft 1.21.11. �
 function thread(){return {id:crypto.randomUUID(),messages:[]};}
 export function mountAssistant(host,uid,{esc,toast,js,open,example}){
   const key="nexson:ai:v1:"+uid;
-  let threads,worker,busy=false,ready=false,partial="",loading=false;
+  let threads,worker,busy=false,ready=false,partial="",loading=false,hangTimer=null;
   try { threads=JSON.parse(localStorage.getItem(key)); }catch{}
   if(!Array.isArray(threads)||!threads.length)threads=[thread()];
   let chat=threads[0];
@@ -86,9 +86,11 @@ export function mountAssistant(host,uid,{esc,toast,js,open,example}){
     log.scrollTop=log.scrollHeight;controls();
   }
   function reset(){
+    clearTimeout(hangTimer);hangTimer=null;
     worker?.terminate();worker=null;ready=busy=loading=false;partial="";
   }
   function finish(msg){
+    clearTimeout(hangTimer);hangTimer=null;
     busy=false;partial="";
     chat.messages.push({role:"assistant",...msg});
     save();render();input.focus({preventScroll:true});
@@ -110,9 +112,11 @@ export function mountAssistant(host,uid,{esc,toast,js,open,example}){
       if(data.progress!=null)status.textContent="Загружаю Qwen… "+data.progress+"%";
       if(data.ready){loading=false;ready=true;render();input.focus({preventScroll:true});}
       if(data.token){
+        clearTimeout(hangTimer);hangTimer=null;
         partial+=data.token;
         const stick=log.scrollHeight-log.scrollTop-log.clientHeight<60;
-        $("#ai-stream").textContent=partial.replace(/<think>[\s\S]*?(<\/think>|$)/g,"");
+        const clean=partial.replace(/<think>[\s\S]*?(<\/think>|$)/g,"").trim();
+        $("#ai-stream").textContent=clean||"Думаю…";
         if(stick)log.scrollTop=log.scrollHeight;
       }
       if(data.done){
@@ -149,6 +153,10 @@ export function mountAssistant(host,uid,{esc,toast,js,open,example}){
       context.unshift({role:m.role,content});budget-=content.length;
     }
     while(context[0]?.role==="assistant")context.shift();
+    clearTimeout(hangTimer);
+    hangTimer=setTimeout(()=>{
+      if(busy&&!partial)fail("WebGPU не ответил за 25 сек (драйвер не тянет модель). Переключитесь на «Qwen 2.5 · Процессор» или «Конструктор HUD».");
+    },25000);
     worker.postMessage({type:"chat",messages:[{role:"system",content:system},...context]});
   }
   $("form").onsubmit=e=>{e.preventDefault();e.stopPropagation();send();};
@@ -170,7 +178,10 @@ export function mountAssistant(host,uid,{esc,toast,js,open,example}){
     }
     if(act==="stop"){
       if(loading){reset();mode.value="";render();}
-      else if(busy){worker.postMessage({type:"stop"});b.disabled=true;}
+      else if(busy){
+        worker.postMessage({type:"stop"});b.disabled=true;
+        setTimeout(()=>{if(busy){reset();render();}},1500);
+      }
     }
     if(act==="copy"){
       try{await navigator.clipboard.writeText(m.code);toast("Код скопирован");}
