@@ -1,5 +1,5 @@
 import {mountAssistant,widgetRequest} from "./assistant.js";
-const tabs={scripts:"Скрипты",config:"Конфиги",chat:"Чат",friends:"Друзья",studio:"✦  Мини-AI"};
+const tabs={scripts:"Скрипты",config:"Конфиги",packs:"Ресурспаки",chat:"Чат",friends:"Друзья",studio:"✦  Мини-AI"};
 const labels={hud:"HUD · JSON",config:"Конфиг",js:"JavaScript"};
 const samples={fps:["FPS","144","fps фпс кадры частота кадров производительность frames"],ping:["Ping","32 ms","ping пинг задержка сеть latency интернет"],xyz:["XYZ","128 64 -302","xyz координаты позиция местоположение coordinates"],time:["Время","21:37","time время часы clock"],health:["HP","18","hp хп здоровье сердца жизни health"]};
 // Output is a fixed drawing routine. No user-supplied JavaScript is evaluated here.
@@ -128,6 +128,20 @@ export function bindCommunity(hub,api,esc,toast,uid){
 <div class="hub-box"><h2>Найти игрока</h2><form id="search" class="hub-row"><input name="q" minlength="2" maxlength="20" required class="input" placeholder="Логин"><button class="btn btn-primary">Найти</button></form><div id="matches"></div></div>
         <div class="hub-box"><h2>Заявки</h2>${requests.items.map(x=>member(x,"accept","Принять")+button("remove","Отклонить",x.uid)).join("")||"Нет новых заявок"}
         <h2>Друзья</h2>${list.items.map(x=>member(x,"remove","Удалить")).join("")||"Здесь появятся твои друзья"}</div></div>`;
+      return;
+    }
+    if(tab==="packs"){
+      const {items}=await api("/api/resourcepacks");
+      if(n!==epoch)return;
+      view.innerHTML=`<div class="hub-row"><h2>Ресурспаки для PvP и FunTime · ${items.length}</h2><span class="small muted">Чёрно-белые, тёмные и топ PvP 1.21</span></div>
+        <div class="hub-grid">${items.map(x=>`<article class="hub-box">
+          <small>${esc(x.style)} · ${esc(x.tag)}</small>
+          <h2>${esc(x.title)}</h2>
+          <p>${esc(x.description)}</p>
+          <div class="hub-actions">
+            <a class="btn btn-primary" href="${esc(x.url)}" download="${esc(x.filename)}" target="_blank" rel="noopener">Скачать .zip (${Math.max(1,Math.round((x.size||0)/1024))} КБ)</a>
+          </div>
+        </article>`).join("")}</div>`;
       return;
     }
     const {items}=await get("posts?type="+tab);

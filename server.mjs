@@ -817,6 +817,100 @@ const server = http.createServer(async (req, res) => {
       }
     }
 
+    if (method === "GET" && (pathname === "/api/resourcepacks" || pathname === "/v1/resourcepacks")) {
+      const items = [
+        {
+          id: "white-black-pvp-pack-fps-boost",
+          title: "White & Black PVP Pack + FPS Boost",
+          style: "Чёрно-белый",
+          tag: "FunTime / FPS",
+          description: "Чёрно-белый PvP-пак с низким огнём, короткими мечами и бустом FPS.",
+          filename: "White-Black-PVP-FPS-Boost.zip",
+          size: 12183,
+          downloads: 981,
+          url: "https://cdn.modrinth.com/data/pzySWW2l/versions/VnsD64cH/White%20%26%20Black%20PVP%20Pack%20%2B%20FPS%20BOOST.zip",
+        },
+        {
+          id: "jekoo0-blackwhite-pvp-pack",
+          title: "Jekoo0 Black/White PvP Pack",
+          style: "Чёрно-белый",
+          tag: "FunTime / Дуэли",
+          description: "Контрастный чёрно-белый PvP-пак 1.21 с чистым небом, мечами и броней.",
+          filename: "Jekoo0-BlackWhite-PvP-1.21.zip",
+          size: 738956,
+          downloads: 753,
+          url: "https://cdn.modrinth.com/data/7oqhtoV7/versions/cXRlZLz9/Jekoo0-pvp-pack-pfp-1.21-to-26.2.zip",
+        },
+        {
+          id: "mercurys-monochrome-pvp-pack",
+          title: "Mercury's Monochrome PvP Pack",
+          style: "Чёрно-белый",
+          tag: "Монохром",
+          description: "Минималистичный монохромный стиль для дуэлей и грифа без лишнего шума.",
+          filename: "Mercurys-Monochrome-PvP.zip",
+          size: 260203,
+          downloads: 125,
+          url: "https://cdn.modrinth.com/data/eXXZk9jw/versions/5OrLh3wa/Mercury%27s%20Monochrome%20Pack.zip",
+        },
+        {
+          id: "graypack-by-primeabz",
+          title: "GrayScale PvP Pack by primeabz",
+          style: "Чёрно-белый",
+          tag: "Серый / 16x",
+          description: "Стильный серо-белый PvP-пак с чёткими контурами руд и зелий.",
+          filename: "GrayScale-by-primeabz.zip",
+          size: 1415985,
+          downloads: 1416,
+          url: "https://cdn.modrinth.com/data/DvaB2kgs/versions/KZR9fjCz/GrayScale%20by%20primeabz.zip",
+        },
+        {
+          id: "zipp-cpvp",
+          title: "Zipp CPVP Pack",
+          style: "FunTime",
+          tag: "Топ FunTime / Crystal",
+          description: "Самый популярный Crystal & Anchor PvP-пак (138K+ загрузок): низкий щит, чистый тотем и кристаллы.",
+          filename: "Zipp-CPVP-Pack.zip",
+          size: 5863785,
+          downloads: 138316,
+          url: "https://cdn.modrinth.com/data/HM3gCN4y/versions/jBs89RGa/%C2%A78%C2%A7%20Zipp%20CPVP%20Pack.zip",
+        },
+        {
+          id: "clean-pvp-pack",
+          title: "Clean PvP 16x",
+          style: "Тёмный PvP",
+          tag: "Топ 16x / Мечи",
+          description: "Чистый PvP-пак 16x (26K+ загрузок) с короткими мечами, прозрачным GUI и низким огнём.",
+          filename: "Clean-PvP-16x.zip",
+          size: 343559,
+          downloads: 26622,
+          url: "https://cdn.modrinth.com/data/aRYeNvAG/versions/yAnb4KYW/Clean-PvP-16x-Minecraft-26.3.zip",
+        },
+        {
+          id: "void-crystal",
+          title: "Void-Crystal 16x",
+          style: "Тёмный PvP",
+          tag: "Фиолетовый / Dark",
+          description: "Тёмно-фиолетовый PvP-пак 16x (21K+ загрузок) в стиле Nexson с кастомным небом.",
+          filename: "Void-Crystal-16x.zip",
+          size: 981428,
+          downloads: 21685,
+          url: "https://cdn.modrinth.com/data/nZOFBxoj/versions/dGXLSpnb/Void-Crystal-16x-Java-26.3.zip",
+        },
+        {
+          id: "senpaispider-2-million-resource-pack",
+          title: "SenpaiSpider 2M PvP Pack",
+          style: "FunTime",
+          tag: "Популярный / 42K+",
+          description: "Популярный PvP-пак для FunTime/дуэлей: компактный меч, яркие частицы критов и быстрый отклик.",
+          filename: "SenpaiSpider-2M-PvP.zip",
+          size: 3777926,
+          downloads: 42271,
+          url: "https://cdn.modrinth.com/data/O61kdjZb/versions/E3uNi0ze/SenpaiSpider2M-BY-RAY%28Non-Animated%29.zip",
+        },
+      ];
+      return sendJson(res, 200, { ok: true, items });
+    }
+
     if (pathname.startsWith("/api/community/") || pathname.startsWith("/v1/community/")) {
       const launcher = pathname.startsWith("/v1/");
       const launcherAllowed = /\/community\/(inbox|ack|posts|post\/[^/]+|publish|remove)$/.test(pathname);
