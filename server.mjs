@@ -599,9 +599,6 @@ const server = http.createServer(async (req, res) => {
       if (!user || !verifyPassword(password, user.passwordHash)) {
         return sendJson(res, 401, { ok: false, message: "Неверный логин/почта или пароль" });
       }
-      if (user.banned) {
-        return sendJson(res, 403, { ok: false, message: user.banReason || "Аккаунт заблокирован" });
-      }
       const token = signToken({ kind: "web", sub: user.id, uid: user.uid }, SESSION_SECRET, DEVICE_TTL);
       return sendJson(
         res,
@@ -627,16 +624,22 @@ const server = http.createServer(async (req, res) => {
       }
       const myPurchases = store.state.purchases.filter((p) => p.userId === user.id);
       const myTickets = store.state.tickets.filter((t) => t.userId === user.id);
+      const isAdminKey = isAdminAuthorized(req);
+      const canModerateTickets = isAdminKey || ["owner", "admin", "support"].includes(user.role);
+      const canAccessAdmin = isAdminKey || user.role === "owner" || user.role === "admin";
       return sendJson(res, 200, {
         ok: true,
         authenticated: true,
-        isAdmin: isAdminAuthorized(req),
+        isAdmin: isAdminKey,
+        canAccessAdmin,
+        canModerateTickets,
         user: store.serializeUser(user),
         privacy: user.cloudPrivacy,
         configs: (store.state.cloudConfigs || []).filter(c=>c.owner_uid===user.uid).map(({name,shared})=>({name,shared})),
         friends: (store.state.cloudFriends || []).filter(f=>f.owner_uid===user.uid).map(f=>store.findUserByUid(f.uid)?.username).filter(Boolean),
         purchases: myPurchases,
         tickets: myTickets,
+        staffTickets: canModerateTickets ? store.state.tickets : [],
       });
     }
 
@@ -900,7 +903,7 @@ const server = http.createServer(async (req, res) => {
       const user = getWebUser(req);
       const admin = isAdminAuthorized(req);
       if (!user && !admin) return sendJson(res, 401, { ok: false, message: "Требуется авторизация" });
-      const canSeeAll = admin || user?.role === "owner" || user?.role === "support";
+      const canSeeAll = admin || ["owner", "admin", "support"].includes(user?.role);
       const list = canSeeAll
         ? store.state.tickets
         : store.state.tickets.filter((t) => t.userId === user.id);
@@ -913,6 +916,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const subject = String(body.subject || "").trim().slice(0, 100);
       const text = String(body.text || "").trim().slice(0, 2000);
+      const category = body.category === "appeal" ? "appeal" : "support";
       if (subject.length < 3 || text.length < 5) {
         return sendJson(res, 400, { ok: false, message: "Укажите тему и описание проблемы" });
       }
@@ -921,6 +925,7 @@ const server = http.createServer(async (req, res) => {
         userId: user.id,
         uid: user.uid,
         username: user.username,
+        category,
         subject,
         status: "open", // open | closed
         messages: [
@@ -948,7 +953,7 @@ const server = http.createServer(async (req, res) => {
       if (!user && !admin) return sendJson(res, 401, { ok: false, message: "Требуется авторизация" });
       const ticket = store.state.tickets.find((t) => t.id === ticketCloseMatch[1]);
       if (!ticket) return sendJson(res, 404, { ok: false, message: "Тикет не найден" });
-      const canModerate = admin || user?.role === "owner" || user?.role === "support";
+      const canModerate = admin || ["owner", "admin", "support"].includes(user?.role);
       if (!canModerate && ticket.userId !== user?.id) {
         return sendJson(res, 403, { ok: false, message: "Нет доступа к чужому тикету" });
       }
@@ -966,7 +971,7 @@ const server = http.createServer(async (req, res) => {
       if (!user && !admin) return sendJson(res, 401, { ok: false, message: "Требуется авторизация" });
       const ticket = store.state.tickets.find((t) => t.id === ticketReplyMatch[1]);
       if (!ticket) return sendJson(res, 404, { ok: false, message: "Тикет не найден" });
-      const canModerate = admin || user?.role === "owner" || user?.role === "support";
+      const canModerate = admin || ["owner", "admin", "support"].includes(user?.role);
       if (!canModerate && ticket.userId !== user?.id) {
         return sendJson(res, 403, { ok: false, message: "Нет доступа к чужому тикету" });
       }
@@ -976,7 +981,7 @@ const server = http.createServer(async (req, res) => {
       ticket.messages.push({
         id: crypto.randomUUID(),
         authorUid: user ? user.uid : 1,
-        authorName: user ? user.username : "Администратор",
+        authorName: user ? user.username : "Владелец",
         authorRole: admin || user?.role === "owner" ? "owner" : user?.role || "user",
         text,
         at: new Date().toISOString(),
@@ -1269,9 +1274,20 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname.startsWith("/api/admin/")) {
-      if (!isAdminAuthorized(req)) {
+      const staffUser = getWebUser(req);
+      const hasAdminKey = isAdminAuthorized(req);
+      const isOwner = hasAdminKey || staffUser?.role === "owner";
+      const isDelegatedAdmin = staffUser?.role === "admin" && !staffUser?.banned;
+      if (!isOwner && !isDelegatedAdmin) {
         return sendJson(res, 401, { ok: false, code: "ADMIN_UNAUTHORIZED", message: "Требуется вход администратора" });
       }
+      const ownerOnly = () => {
+        if (!isOwner) {
+          sendJson(res, 403, { ok: false, message: "Это действие доступно только владельцу (Admin Beta)" });
+          return false;
+        }
+        return true;
+      };
 
       if (method === "GET" && pathname === "/api/admin/overview") {
         await store.syncFromPg();
@@ -1298,17 +1314,19 @@ const server = http.createServer(async (req, res) => {
           },
           settings: store.state.settings,
           users,
-          keys: store.state.keys,
+          keys: isOwner ? store.state.keys : [],
           releases: store.state.releases,
           changelog: store.state.changelog,
           purchases: store.state.purchases,
           tickets: store.state.tickets,
           events: store.state.events.slice(0, 120),
           publicUrl: getPublicBaseUrl(req),
+          isOwner,
         });
       }
 
       if (method === "GET" && pathname === "/api/admin/backup") {
+        if (!ownerOnly()) return;
         const safeDump = JSON.stringify(store.state, null, 2);
         res.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8",
@@ -1319,6 +1337,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (method === "POST" && pathname === "/api/admin/settings") {
+        if (!ownerOnly()) return;
         const body = await readJsonBody(req);
         const betaPrice = Number(body.betaPriceRub);
         store.state.settings.betaPriceRub = Number.isFinite(betaPrice) && betaPrice >= 0 ? Math.round(betaPrice) : 0;
@@ -1331,7 +1350,13 @@ const server = http.createServer(async (req, res) => {
       if (method === "POST" && subMatch) {
         const user = store.findUserById(subMatch[1]);
         if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
+        if (!isOwner && (user.uid === 1 || user.role === "owner" || user.role === "admin")) {
+          return sendJson(res, 403, { ok: false, message: "Нельзя изменять подписку владельца или другого админа" });
+        }
         const body = await readJsonBody(req);
+        if (!isOwner && body.plan === "admin") {
+          return sendJson(res, 403, { ok: false, message: "Выдавать тариф Admin может только владелец" });
+        }
         if (body.revoke) {
           user.subscription = { plan: "none", lifetime: false, expiresAt: null, beta: false, updatedAt: new Date().toISOString() };
           store.logEvent("sub_revoke", `Отозвана подписка у UID ${user.uid} (${user.username})`, { uid: user.uid });
@@ -1351,11 +1376,16 @@ const server = http.createServer(async (req, res) => {
 
       const roleMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/role$/);
       if (method === "POST" && roleMatch) {
+        if (!ownerOnly()) return;
         const user = store.findUserById(roleMatch[1]);
         if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
-        if (user.uid === 1) return sendJson(res, 400, { ok: false, message: "Нельзя изменить роль владельца UID 1" });
+        if (user.uid === 1 || user.role === "owner") return sendJson(res, 400, { ok: false, message: "Нельзя изменить роль владельца UID 1" });
         const body = await readJsonBody(req);
-        user.role = body.role === "support" ? "support" : "user";
+        const nextRole = ["support", "admin", "user"].includes(body.role) ? body.role : "user";
+        user.role = nextRole;
+        if (nextRole === "admin" && (!user.subscription || user.subscription.plan === "none")) {
+          store.applySubscriptionToUser(user, { plan: "admin", lifetime: true, beta: false });
+        }
         store.logEvent("role", `Роль UID ${user.uid} изменена на ${user.role}`, { uid: user.uid });
         await store.save();
         return sendJson(res, 200, { ok: true, user: store.serializeUser(user) });
@@ -1365,6 +1395,9 @@ const server = http.createServer(async (req, res) => {
       if (method === "POST" && hwidMatch) {
         const user = store.findUserById(hwidMatch[1]);
         if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
+        if (!isOwner && (user.uid === 1 || user.role === "owner" || user.role === "admin")) {
+          return sendJson(res, 403, { ok: false, message: "Недостаточно прав" });
+        }
         user.hwid = null;
         user.hwidBoundAt = null;
         store.logEvent("hwid_reset", `Сброшен HWID для UID ${user.uid} (${user.username})`, { uid: user.uid });
@@ -1376,7 +1409,8 @@ const server = http.createServer(async (req, res) => {
       if (method === "POST" && banMatch) {
         const user = store.findUserById(banMatch[1]);
         if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
-        if (user.uid === 1) return sendJson(res, 400, { ok: false, message: "Нельзя заблокировать владельца UID 1" });
+        if (user.uid === 1 || user.role === "owner") return sendJson(res, 400, { ok: false, message: "Нельзя заблокировать владельца UID 1" });
+        if (!isOwner && user.role === "admin") return sendJson(res, 403, { ok: false, message: "Нельзя заблокировать другого админа" });
         const body = await readJsonBody(req);
         user.banned = Boolean(body.banned);
         user.banReason = user.banned ? String(body.reason || "Нарушение правил").slice(0, 200) : "";
@@ -1388,6 +1422,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (method === "POST" && pathname === "/api/admin/keys/generate") {
+        if (!ownerOnly()) return;
         const body = await readJsonBody(req);
         const count = Math.max(1, Math.min(50, Number(body.count || 1)));
         const plan = ["admin", "private", "user"].includes(body.plan) ? body.plan : "private";
@@ -1427,6 +1462,7 @@ const server = http.createServer(async (req, res) => {
 
       const pwMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)\/password$/);
       if (method === "POST" && pwMatch) {
+        if (!ownerOnly()) return;
         const user = store.findUserById(pwMatch[1]);
         if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
         const body = await readJsonBody(req);
@@ -1440,6 +1476,7 @@ const server = http.createServer(async (req, res) => {
 
       const userDelMatch = pathname.match(/^\/api\/admin\/users\/([^/]+)$/);
       if (method === "DELETE" && userDelMatch) {
+        if (!ownerOnly()) return;
         const user = store.findUserById(userDelMatch[1]);
         if (!user) return sendJson(res, 404, { ok: false, message: "Пользователь не найден" });
         if (user.uid === 1) return sendJson(res, 400, { ok: false, message: "Нельзя удалить владельца UID 1" });
@@ -1450,6 +1487,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (method === "POST" && pathname === "/api/admin/plans") {
+        if (!ownerOnly()) return;
         const body = await readJsonBody(req);
         for (const upd of Array.isArray(body.plans) ? body.plans : []) {
           const plan = store.state.settings.plans.find((p) => p.id === upd.id);
@@ -1463,6 +1501,7 @@ const server = http.createServer(async (req, res) => {
 
       const relDelMatch = pathname.match(/^\/api\/admin\/releases\/([a-z_]+)$/);
       if (method === "DELETE" && relDelMatch) {
+        if (!ownerOnly()) return;
         const slotKey = relDelMatch[1];
         const rel = store.state.releases[slotKey];
         if (!rel) return sendJson(res, 404, { ok: false, message: "Слот пуст" });
@@ -1475,6 +1514,7 @@ const server = http.createServer(async (req, res) => {
 
       const clogDelMatch = pathname.match(/^\/api\/admin\/changelog\/([^/]+)$/);
       if (method === "DELETE" && clogDelMatch) {
+        if (!ownerOnly()) return;
         const before = store.state.changelog.length;
         store.state.changelog = store.state.changelog.filter((c) => c.id !== clogDelMatch[1]);
         if (store.state.changelog.length === before) return sendJson(res, 404, { ok: false, message: "Запись не найдена" });
@@ -1484,6 +1524,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       if (method === "POST" && pathname === "/api/admin/restore") {
+        if (!ownerOnly()) return;
         const body = await readJsonBody(req, 30 * 1024 * 1024);
         const snap = body.snapshot;
         if (!body.confirm || !snap || !Array.isArray(snap.users) || !snap.users.some((u) => u.uid === 1)) {
@@ -1531,6 +1572,7 @@ const server = http.createServer(async (req, res) => {
 
       // Publish release by external direct URL (supports up to 3 GB via GitHub Releases / R2 / CDN)
       if (method === "POST" && pathname === "/api/admin/releases/url") {
+        if (!ownerOnly()) return;
         const body = await readJsonBody(req);
         const slotKey = String(body.slot || "");
         if (slotKey !== "heavy_resources") {
@@ -1559,6 +1601,7 @@ const server = http.createServer(async (req, res) => {
 
       // Publish release by direct binary upload (supports 1 or both channels: Stable + Beta at once)
       if (method === "POST" && pathname === "/api/admin/releases/upload") {
+        if (!ownerOnly()) return;
         const allowedSlots = ["client_stable", "client_beta", "launcher_stable", "launcher_beta"];
         const rawSlots = (url.searchParams.get("slots") || url.searchParams.get("slot") || "")
           .split(",")

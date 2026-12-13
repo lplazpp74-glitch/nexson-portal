@@ -112,7 +112,7 @@ function renderHeader() {
 
   const me = state.me;
   document.getElementById("navCommunity").classList.toggle("hidden", !me?.authenticated);
-  navAdmin.classList.toggle("hidden", !(me && (me.isAdmin || me.user?.role === "owner")));
+  navAdmin.classList.toggle("hidden", !(me && (me.isAdmin || me.canAccessAdmin || me.user?.role === "owner" || me.user?.role === "admin")));
 
   if (me && me.authenticated && me.user) {
     const u = me.user;
@@ -514,6 +514,58 @@ function renderProfilePage() {
         <button class="btn btn-primary btn-sm">Сохранить</button></form>
       </div>
     </div>
+    ${u.banned ? `
+      <div class="card" style="margin-top:16px;border-color:rgba(248,113,113,0.45);background:rgba(248,113,113,0.08)">
+        <div class="between">
+          <div>
+            <strong>Аккаунт заблокирован${u.banReason ? `: ${esc(u.banReason)}` : ""}</strong>
+            <div class="small muted" style="margin-top:4px">Вы можете подать апелляцию в поддержку, чтобы оспорить блокировку или сбросить HWID.</div>
+          </div>
+          <a href="/support" data-link class="btn btn-sm btn-primary">Подать апелляцию</a>
+        </div>
+      </div>` : ""}
+    ${me.canModerateTickets ? `
+      <section class="card" style="margin-top:16px">
+        <div class="between" style="margin-bottom:12px">
+          <div>
+            <h3 style="margin:0;font-size:16px">Чат с апелляциями и поддержкой</h3>
+            <p class="small muted" style="margin:4px 0 0">Все обращения и апелляции пользователей прямо в вашем профиле.</p>
+          </div>
+          <span class="pill">${(me.staffTickets || []).filter((t) => t.status === "open").length} открыто</span>
+        </div>
+        ${(me.staffTickets || []).length ? [...(me.staffTickets || [])]
+          .sort((a, b) => (a.status === b.status ? (a.category === "appeal" ? -1 : 1) : a.status === "open" ? -1 : 1))
+          .map((t) => `
+            <div class="card" style="margin-top:10px;background:rgba(255,255,255,0.02)">
+              <div class="between" style="margin-bottom:8px">
+                <div class="row" style="gap:8px;flex-wrap:wrap">
+                  <strong>#${esc(t.id)} · ${esc(t.subject)}</strong>
+                  <span class="pill ${t.category === "appeal" ? "pill-warn" : ""}">${t.category === "appeal" ? "Апелляция" : "Поддержка"}</span>
+                  <span class="small muted">UID ${t.uid} (${esc(t.username)})</span>
+                </div>
+                <div class="row" style="gap:8px">
+                  <span class="pill ${t.status === "open" ? "pill-ok" : ""}">${t.status === "open" ? "Открыт" : "Закрыт"}</span>
+                  <button class="btn btn-sm" data-toggle-ticket="${esc(t.id)}" data-reopen="${t.status === "open" ? "0" : "1"}">${t.status === "open" ? "Закрыть" : "Открыть"}</button>
+                </div>
+              </div>
+              <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px">
+                ${(t.messages || []).map((m) => `
+                  <div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06)">
+                    <div class="between small muted">
+                      <span>${esc(m.author)} ${m.authorRole === "owner" ? "· Владелец" : m.authorRole === "admin" ? "· Админ" : m.authorRole === "support" ? "· Саппорт" : ""}</span>
+                      <span>${fmtDate(m.createdAt)}</span>
+                    </div>
+                    <div style="margin-top:4px;font-size:13px">${esc(m.text)}</div>
+                  </div>
+                `).join("")}
+              </div>
+              <form class="row ticket-reply-form" data-ticket-id="${esc(t.id)}">
+                <input class="input" name="text" required placeholder="Ответить на обращение..." />
+                <button class="btn btn-sm btn-primary" type="submit">Ответить</button>
+              </form>
+            </div>
+          `).join("") : `<p class="small muted">Обращений и апелляций пока нет.</p>`}
+      </section>` : ""}
   `;
 }
 
@@ -537,7 +589,8 @@ async function renderSupportPage() {
       <div class="card">
         <h3 style="margin:0 0 12px;font-size:15px">Новое обращение</h3>
         <form id="newTicketForm">
-          <div class="field"><label>Тема</label><input class="input" name="subject" required placeholder="Например: Сброс HWID или помощь с лаунчером" /></div>
+          <div class="field"><label>Тип обращения</label><select class="select" name="category"><option value="support">Вопрос в поддержку</option><option value="appeal">Апелляция (бан / HWID)</option></select></div>
+          <div class="field"><label>Тема</label><input class="input" name="subject" required placeholder="Например: Сброс HWID или апелляция" /></div>
           <div class="field"><label>Описание</label><textarea class="textarea" name="text" required></textarea></div>
           <button class="btn btn-primary btn-sm" type="submit">Отправить</button>
         </form>
@@ -547,7 +600,7 @@ async function renderSupportPage() {
           (t) => `
         <div class="card">
           <div class="between" style="margin-bottom:10px">
-            <div><strong>#${esc(t.id)} · ${esc(t.subject)}</strong> <span class="small muted">UID ${t.uid} (${esc(t.username)})</span></div>
+            <div class="row" style="gap:8px;flex-wrap:wrap"><strong>#${esc(t.id)} · ${esc(t.subject)}</strong> <span class="pill ${t.category === "appeal" ? "pill-warn" : ""}">${t.category === "appeal" ? "Апелляция" : "Поддержка"}</span> <span class="small muted">UID ${t.uid} (${esc(t.username)})</span></div>
             <div class="row" style="gap:8px">
               <span class="pill ${t.status === "open" ? "pill-ok" : ""}">${t.status === "open" ? "Открыт" : "Закрыт"}</span>
               <button class="btn btn-sm" data-toggle-ticket="${esc(t.id)}" data-reopen="${t.status === "open" ? "0" : "1"}">${t.status === "open" ? "Закрыть" : "Открыть"}</button>
@@ -600,9 +653,14 @@ async function renderAdminPage() {
     `;
   }
 
+  const isOwner = Boolean(overview.isOwner);
   const st = overview.stats;
   const rels = overview.releases || {};
-  const tab = state.adminTab;
+  let tab = state.adminTab;
+  if (!isOwner && !["users", "purchases", "overview"].includes(tab)) {
+    tab = "users";
+    state.adminTab = "users";
+  }
   const baseUrl = overview.publicUrl || window.location.origin;
 
   let bodyHtml = "";
@@ -765,14 +823,19 @@ async function renderAdminPage() {
                   </td>
                   <td class="small">${esc(u.role)}</td>
                   <td>
-                    <div class="row" style="gap:6px">
-                      <button class="btn btn-sm" data-grant-sub="${esc(u.id)}" data-uname="${esc(u.username)}">Подписка</button>
-                      <button class="btn btn-sm" data-reset-pw="${esc(u.id)}" data-uname="${esc(u.username)}">Пароль</button>
-                      ${u.hwidBound ? `<button class="btn btn-sm" data-reset-hwid="${esc(u.id)}">Сброс HWID</button>` : ""}
+                    <div class="row" style="gap:6px;flex-wrap:wrap">
                       ${
-                        u.uid !== 1
-                          ? `<button class="btn btn-sm" data-toggle-support="${esc(u.id)}" data-cur-role="${esc(u.role)}">${u.role === "support" ? "Снять саппорт" : "Саппорт"}</button>
-                             <button class="btn btn-sm btn-danger" data-toggle-ban="${esc(u.id)}" data-cur-ban="${u.banned ? "1" : "0"}">${u.banned ? "Разбан" : "Бан"}</button>
+                        u.uid !== 1 && u.role !== "owner" && (isOwner || u.role !== "admin")
+                          ? `<button class="btn btn-sm" data-grant-sub="${esc(u.id)}" data-uname="${esc(u.username)}">Подписка</button>
+                             ${u.hwidBound ? `<button class="btn btn-sm" data-reset-hwid="${esc(u.id)}">Сброс HWID</button>` : ""}
+                             <button class="btn btn-sm btn-danger" data-toggle-ban="${esc(u.id)}" data-cur-ban="${u.banned ? "1" : "0"}">${u.banned ? "Разбан" : "Бан"}</button>`
+                          : ""
+                      }
+                      ${
+                        isOwner && u.uid !== 1 && u.role !== "owner"
+                          ? `<button class="btn btn-sm" data-reset-pw="${esc(u.id)}" data-uname="${esc(u.username)}">Пароль</button>
+                             <button class="btn btn-sm" data-set-role="${esc(u.id)}" data-target-role="${u.role === "admin" ? "user" : "admin"}">${u.role === "admin" ? "Снять админ" : "Админ"}</button>
+                             <button class="btn btn-sm" data-set-role="${esc(u.id)}" data-target-role="${u.role === "support" ? "user" : "support"}">${u.role === "support" ? "Снять саппорт" : "Саппорт"}</button>
                              <button class="btn btn-sm btn-danger" data-del-user="${esc(u.id)}" data-uname="${esc(u.username)}">Удалить</button>`
                           : ""
                       }
@@ -905,10 +968,9 @@ async function renderAdminPage() {
         </div>
         <div class="tabs">
           ${[
-            ["releases", "Патчи и лаунчер"],
-            ["heavy", "Тяжёлый архив (300 МБ)"],
+            ...(isOwner ? [["releases", "Патчи и лаунчер"], ["heavy", "Тяжёлый архив (300 МБ)"]] : []),
             ["users", "Пользователи"],
-            ["keys", "Ключи"],
+            ...(isOwner ? [["keys", "Ключи"]] : []),
             ["purchases", `Заявки${st.pendingPurchases ? ` (${st.pendingPurchases})` : ""}`],
             ["overview", "Статистика и API"],
           ]
@@ -1251,6 +1313,7 @@ function bindDynamicEvents() {
       e.preventDefault();
       try {
         await api(`/api/tickets/${form.dataset.ticketId}/reply`, { method: "POST", body: JSON.stringify({ text: new FormData(form).get("text") }) });
+        await refreshCore();
         toast("Ответ отправлен");
         render();
       } catch (err) { toast(err.message, "err"); }
@@ -1390,9 +1453,16 @@ document.addEventListener("click", async (e) => {
     toast("HWID сброшен"); render(); return;
   }
 
+  const roleBtn = e.target.closest("[data-set-role]");
+  if (roleBtn) {
+    await api(`/api/admin/users/${roleBtn.dataset.setRole}/role`, { method: "POST", body: JSON.stringify({ role: roleBtn.dataset.targetRole }) });
+    await refreshCore();
+    toast("Роль обновлена"); render(); return;
+  }
   const supBtn = e.target.closest("[data-toggle-support]");
   if (supBtn) {
     await api(`/api/admin/users/${supBtn.dataset.toggleSupport}/role`, { method: "POST", body: JSON.stringify({ role: supBtn.dataset.curRole === "support" ? "user" : "support" }) });
+    await refreshCore();
     toast("Роль обновлена"); render(); return;
   }
 
@@ -1428,6 +1498,7 @@ document.addEventListener("click", async (e) => {
       method: "POST",
       body: JSON.stringify({ reopen: toggleTicketBtn.dataset.reopen === "1" }),
     });
+    await refreshCore();
     toast(toggleTicketBtn.dataset.reopen === "1" ? "Тикет открыт" : "Тикет закрыт");
     render(); return;
   }
