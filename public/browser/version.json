@@ -1,0 +1,16 @@
+{
+  "build": 2,
+  "version": "0.2-beta",
+  "channel": "beta",
+  "free": true,
+  "pc": {
+    "file": "NexonBrowser.exe",
+    "url": "/browser/NexonBrowser.exe",
+    "sizeBytes": 9704448
+  },
+  "android": {
+    "file": "Nexon.apk",
+    "url": "/browser/Nexon.apk",
+    "sizeBytes": 4482494
+  }
+}

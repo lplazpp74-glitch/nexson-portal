@@ -59,6 +59,7 @@ const MIME = {
   ".ico": "image/x-icon",
   ".zip": "application/zip",
   ".exe": "application/vnd.microsoft.portable-executable",
+  ".apk": "application/vnd.android.package-archive",
 };
 
 function sendJson(res, status, data, extraHeaders = {}) {
@@ -2051,11 +2052,22 @@ const server = http.createServer(async (req, res) => {
     if (pathname.startsWith("/api/")) return sendJson(res,404,{ok:false,message:"Неизвестный метод"});
     let staticRel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
     let fullPath = path.join(PUBLIC_DIR, staticRel);
+    if (fullPath.startsWith(PUBLIC_DIR) && fs.existsSync(fullPath) && fs.statSync(fullPath).isDirectory()) {
+      const dirIndex = path.join(fullPath, "index.html");
+      if (fs.existsSync(dirIndex)) fullPath = dirIndex;
+    }
     if (!fullPath.startsWith(PUBLIC_DIR) || !fs.existsSync(fullPath) || fs.statSync(fullPath).isDirectory()) {
       fullPath = path.join(PUBLIC_DIR, "index.html");
     }
     const ext = path.extname(fullPath).toLowerCase();
-    res.writeHead(200, { "Content-Type": MIME[ext] || "application/octet-stream" });
+    const headers = { "Content-Type": MIME[ext] || "application/octet-stream" };
+    if (pathname === "/browser/version.json") {
+      headers["Access-Control-Allow-Origin"] = "*";
+      headers["Cache-Control"] = "no-store";
+    } else if (pathname.startsWith("/browser/") && (ext === ".exe" || ext === ".apk")) {
+      headers["Content-Disposition"] = `attachment; filename="${path.basename(fullPath)}"`;
+    }
+    res.writeHead(200, headers);
     fs.createReadStream(fullPath).pipe(res);
   } catch (err) {
     if (err?.message === "BODY_TOO_LARGE" || err?.message === "FILE_TOO_LARGE") {
