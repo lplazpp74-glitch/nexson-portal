@@ -135,6 +135,7 @@ export function bindCommunity(hub,api,esc,toast,uid){
       if(n!==epoch)return;
       view.innerHTML=`<div class="hub-row"><h2>Ресурспаки для PvP и FunTime · ${items.length}</h2><span class="small muted">Чёрно-белые, тёмные и топ PvP 1.21</span></div>
         <div class="hub-grid">${items.map(x=>`<article class="hub-box">
+          <img class="${x.icon?"cover":"mark"}" src="${esc(x.icon||"/gem.svg")}" alt="" loading="lazy">
           <small>${esc(x.style)} · ${esc(x.tag)}</small>
           <h2>${esc(x.title)}</h2>
           <p>${esc(x.description)}</p>

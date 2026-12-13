@@ -828,6 +828,7 @@ const server = http.createServer(async (req, res) => {
           filename: "White-Black-PVP-FPS-Boost.zip",
           size: 12183,
           downloads: 981,
+          icon: "https://cdn.modrinth.com/data/pzySWW2l/f61c5c46d6cb30612b6ed5ced2567a9e8924b02c_96.webp",
           url: "https://cdn.modrinth.com/data/pzySWW2l/versions/VnsD64cH/White%20%26%20Black%20PVP%20Pack%20%2B%20FPS%20BOOST.zip",
         },
         {
@@ -839,6 +840,7 @@ const server = http.createServer(async (req, res) => {
           filename: "Jekoo0-BlackWhite-PvP-1.21.zip",
           size: 738956,
           downloads: 753,
+          icon: "https://cdn.modrinth.com/data/7oqhtoV7/ca9409a8fcab8bf7be4d4ded2be16c1f099e8d61_96.webp",
           url: "https://cdn.modrinth.com/data/7oqhtoV7/versions/cXRlZLz9/Jekoo0-pvp-pack-pfp-1.21-to-26.2.zip",
         },
         {
@@ -850,6 +852,7 @@ const server = http.createServer(async (req, res) => {
           filename: "Mercurys-Monochrome-PvP.zip",
           size: 260203,
           downloads: 125,
+          icon: "https://cdn.modrinth.com/data/eXXZk9jw/9ea9522971c074554030b4cabd2f8c5137aeaea6.png",
           url: "https://cdn.modrinth.com/data/eXXZk9jw/versions/5OrLh3wa/Mercury%27s%20Monochrome%20Pack.zip",
         },
         {
@@ -861,6 +864,7 @@ const server = http.createServer(async (req, res) => {
           filename: "GrayScale-by-primeabz.zip",
           size: 1415985,
           downloads: 1416,
+          icon: "https://cdn.modrinth.com/data/DvaB2kgs/c9136e63d2a6edfd18643199b932fcc42cab33b8_96.webp",
           url: "https://cdn.modrinth.com/data/DvaB2kgs/versions/KZR9fjCz/GrayScale%20by%20primeabz.zip",
         },
         {
@@ -872,6 +876,7 @@ const server = http.createServer(async (req, res) => {
           filename: "Zipp-CPVP-Pack.zip",
           size: 5863785,
           downloads: 138316,
+          icon: "https://cdn.modrinth.com/data/HM3gCN4y/e2d912d4479f9854cb4da49bf067463412b02b19.png",
           url: "https://cdn.modrinth.com/data/HM3gCN4y/versions/jBs89RGa/%C2%A78%C2%A7%20Zipp%20CPVP%20Pack.zip",
         },
         {
@@ -883,6 +888,7 @@ const server = http.createServer(async (req, res) => {
           filename: "Clean-PvP-16x.zip",
           size: 343559,
           downloads: 26622,
+          icon: "https://cdn.modrinth.com/data/aRYeNvAG/5e5cb6df196d4753f519edf4002a09e06b79ef7a_96.webp",
           url: "https://cdn.modrinth.com/data/aRYeNvAG/versions/yAnb4KYW/Clean-PvP-16x-Minecraft-26.3.zip",
         },
         {
@@ -894,6 +900,7 @@ const server = http.createServer(async (req, res) => {
           filename: "Void-Crystal-16x.zip",
           size: 981428,
           downloads: 21685,
+          icon: "https://cdn.modrinth.com/data/nZOFBxoj/4c946abf06214ed6058e6c9a4bbe563200453d06_96.webp",
           url: "https://cdn.modrinth.com/data/nZOFBxoj/versions/dGXLSpnb/Void-Crystal-16x-Java-26.3.zip",
         },
         {
@@ -905,6 +912,7 @@ const server = http.createServer(async (req, res) => {
           filename: "SenpaiSpider-2M-PvP.zip",
           size: 3777926,
           downloads: 42271,
+          icon: "https://cdn.modrinth.com/data/O61kdjZb/795c450e14f736c4509ba459b0a443dd76a8d29f.jpeg",
           url: "https://cdn.modrinth.com/data/O61kdjZb/versions/E3uNi0ze/SenpaiSpider2M-BY-RAY%28Non-Animated%29.zip",
         },
       ];
