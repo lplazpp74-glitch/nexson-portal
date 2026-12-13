@@ -1,3 +1,4 @@
+import {icon, screens, crystalStage, bindShowcase} from "./showcase.js";
 import { communityPage, bindCommunity } from "./community.js";
 const state = {
   summary: null,
@@ -91,27 +92,54 @@ async function api(url, opts = {}) {
   return data;
 }
 
-function navigate(path, opts = {}) {
+const menuToggle=document.querySelector(".menu-toggle");
+const menu=document.querySelector("#mainNav");
+function setMenu(open){
+  menuToggle.setAttribute("aria-expanded",String(open));
+  menu.classList.toggle("expanded",open);
+}
+menuToggle.addEventListener("click",()=>setMenu(!menu.classList.contains("expanded")));
+document.addEventListener("pointerdown",e=>{if(!e.target.closest(".topbar"))setMenu(false)});
+document.addEventListener("keydown",e=>{
+  if(e.key==="Escape" && menu.classList.contains("expanded")){setMenu(false);menuToggle.focus()}
+});
+
+function scrollToRoute(animate=false) {
+  const section=location.hash && document.getElementById(location.hash.slice(1));
+  const behavior=animate && !reducedMotion.matches ? "smooth" : "instant";
+  if(section) section.scrollIntoView({behavior});
+  else window.scrollTo({top:0,behavior});
+}
+
+async function navigate(path, opts = {}) {
+  setMenu(false);
   const deviceCode = new URLSearchParams(location.search).get("device");
   if (deviceCode && ["/login", "/register"].includes(path)) path += "?device=" + encodeURIComponent(deviceCode);
   if (opts.adminTab) state.adminTab = opts.adminTab;
-  const changed = window.location.pathname + window.location.search !== path;
+  const sameHome=state.route==="/" && root.querySelector(".landing") && path.split("#")[0]==="/";
+  const changed=location.pathname+location.search+location.hash!==path;
   if (changed) history.pushState({}, "", path);
-  state.route = window.location.pathname;
-  render({ animateRoute: changed }).then(() => {
-    if (location.hash === "#pricing") document.getElementById("pricing")?.scrollIntoView({ behavior: reducedMotion.matches ? "instant" : "smooth" });
-    else window.scrollTo({ top: 0, behavior: "instant" });
+  state.route=location.pathname;
+  if (sameHome) {renderHeader();scrollToRoute(true);return}
+  await render({animateRoute:changed});
+  scrollToRoute();
+}
+
+function markRoute(matched) {
+  document.querySelectorAll("#mainNav a").forEach((a) => {
+    const r = a.dataset.route;
+    a.classList.toggle("active",r===matched);
+    if(r===matched) a.setAttribute("aria-current","page");
+    else a.removeAttribute("aria-current");
   });
 }
 
 function renderHeader() {
-  document.querySelectorAll("#mainNav a").forEach((a) => {
-    const r = a.dataset.route;
-    a.classList.toggle("active", r === "/" ? state.route === "/" : state.route.startsWith(r));
-  });
-
+  markRoute(state.route==="/" && ["#pricing","#inside"].includes(location.hash) ? location.hash : state.route);
+  document.getElementById("mainNav").classList.toggle("member-menu",Boolean(state.me?.authenticated));
   const me = state.me;
   document.getElementById("navCommunity").classList.toggle("hidden", !me?.authenticated);
+  document.getElementById("footerCommunity").classList.toggle("hidden", !me?.authenticated);
   navAdmin.classList.toggle("hidden", !(me && (me.isAdmin || me.canAccessAdmin || me.user?.role === "owner" || me.user?.role === "admin")));
 
   if (me && me.authenticated && me.user) {
@@ -126,7 +154,7 @@ function renderHeader() {
     `;
   } else {
     headerAuth.innerHTML = `
-      <a href="/login" data-link class="btn btn-sm">Войти</a>
+      <a href="/login" data-link class="plain-login">Войти</a>
       <a href="/register" data-link class="btn btn-primary btn-sm">Регистрация</a>
     `;
   }
@@ -148,7 +176,7 @@ function renderHome() {
     clientVersion: null,
     launcherVersion: null,
     minecraftVersion: "1.21.11 Fabric",
-    settings: { betaPriceRub: 150, plans: [] },
+    settings: { betaPriceRub: 0, plans: [] },
     changelog: [],
   };
   const user = state.me?.user;
@@ -156,128 +184,81 @@ function renderHome() {
   const betaPrice = s.settings?.betaPriceRub || 0;
 
   return `
-    <div class="page-view">
-      <div class="journey">
-        <div class="orbit" aria-hidden="true"><img src="/prism.webp" width="1254" height="1254" alt="" fetchpriority="high"/></div>
-        <section class="hero">
-          <div class="coordinates"><span>✦ &nbsp; MINECRAFT &nbsp; / &nbsp; 1.21.11</span><span>FABRIC &nbsp; + &nbsp; ${s.clientVersion ? "V" + esc(s.clientVersion) : "CLIENT"}</span></div>
-          <h1 aria-label="Nexson">NEXSON</h1>
-          <div class="hero-base">
-            <div><h2>Игра на твоих условиях</h2><p>Настрой HUD, сохрани конфиги в облаке<br>и собирай друзей на одном сервере.</p></div>
-            <div class="row">
-            ${
-              canDownload
-                ? `<a href="/download/launcher.exe" class="btn btn-primary">Скачать лаунчер (.exe)</a>`
-                : `<a href="${user ? "/profile" : "/register"}" data-link class="btn btn-primary">${user ? "Личный кабинет →" : "Попробовать 2 часа бесплатно →"}</a>`
-            }
-            <a href="#pricing" class="btn">Тарифы</a>
-            ${user?.role === "owner" ? `<a href="/admin" data-link class="btn btn-ok">Выложить обновление</a>` : ""}
+    <div class="page-view landing">
+      <section class="intro" aria-labelledby="product-name">
+        <canvas aria-hidden="true" class="night"></canvas>
+        <div class="intro-inner">
+          <div class="pitch">
+            <div class="edition">${icon("cube")} Minecraft 1.21.11 <i></i> Fabric</div>
+            <h1 id="product-name">Nexson</h1>
+            <p>Настрой HUD под себя, сохрани конфиги в облаке и играй с друзьями на одном сервере.</p>
+            <div class="actions">
+              ${canDownload ? `<a href="/download/launcher.exe" class="btn btn-primary">${icon("download")} Скачать лаунчер</a>` :
+                `<a href="${user?"/profile":"/register"}" data-link class="btn btn-primary">${user?"Личный кабинет":"Начать играть"} ${icon("arrow")}</a>`}
+              <a class="btn steps-link" href="/#start" data-link>${icon("book")} Как начать</a>
+              ${user?.role === "owner" ? `<a href="/admin" data-link class="btn">Выложить обновление</a>` : ""}
+            </div>
+            <small class="trial">${!user ? icon("clock")+"Первые 2 часа бесплатно" : canDownload ? "Windows · NexonLauncher.exe" : "Управляй подпиской в личном кабинете"}</small>
           </div>
-          </div>
-          <a class="down" href="#inside" aria-label="Перейти к возможностям">↓</a>
-        </section>
-      <section class="section reveal inside" id="inside">
-        <div class="section-head">
-          <div>
-            <h2 class="title-chrome">Внутри Nexson</h2>
-            <p>Настройки, которыми ты управляешь сам.</p>
-          </div>
-          <a href="/scripts" data-link class="guide">Скрипты и команды ↗</a>
+          ${crystalStage()}
         </div>
-        <div class="grid-4 features stagger">
-          ${[
-            ["M3 4h18v16H3z M3 10h18 M10 10v10","Свой интерфейс","Расставь элементы HUD и настрой чёрный ClickGUI под свой стиль."],
-            ["M3 18a10 10 0 1 1 18 0 M12 14l5-6 M10 16a2 2 0 1 0 4 0a2 2 0 1 0-4 0","Оптимизация","Подбери режим графики под мощность своего ПК."],
-            ["M7 18H6a5 5 0 0 1 0-10 7 7 0 0 1 13 2 4 4 0 0 1 0 8h-2 M12 21V12m-4 4 4-4 4 4","Облако","Переноси конфиги между игрой и лаунчером по одному UID."],
-            ["M4 20v-2a5 5 0 0 1 5-5h2a5 5 0 0 1 5 5v2 M10 3a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M17 4q6 3 0 6 M18 14q4 1 3 6","Друзья","Зови друзей на сервер и отмечай места для группы."]
-          ].map(([d,title,description])=>`<article class="card card-hover"><div class="icon-box"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${d}"/></svg></div><strong>${title}</strong><p>${description}</p></article>`).join("")}
-        </div>
+        <a class="explore" data-link href="/#inside" aria-label="Перейти к возможностям">${icon("down")}</a>
       </section>
 
-      </div>
-      <section class="section reveal">
+      <section class="section reveal showcase" id="inside">
         <div class="section-head">
-          <div>
-            <h2 class="title-chrome">Как начать играть</h2>
-            <p>Первые два часа после регистрации бесплатны.</p>
-          </div>
+          <h2>Внутри Nexson</h2>
+          <a class="text-link" href="/scripts" data-link>Скрипты и команды ${icon("out")}</a>
         </div>
-        <div class="grid-3 stagger">
-          <div class="card card-hover">
-            <div class="step-num">ШАГ 01</div>
-            <strong>Создай аккаунт</strong>
-            <p class="small muted" style="margin:6px 0 0;line-height:1.55">
-              После регистрации тебе сразу даётся 2 часа бесплатного теста и персональный ключ входа.
-            </p>
+        <div class="demo">
+          <div class="panels">
+            ${screens.map(([slug,label,body,symbol],i)=>`
+              <button type="button" class="screen-btn" aria-controls="preview-${slug}" aria-pressed="${!i}">
+                ${icon(symbol)}<span>${label}</span>${icon("arrow")}
+              </button>
+              <p ${i?"hidden":""}>${body}</p>`).join("")}
           </div>
-          <div class="card card-hover">
-            <div class="step-num">ШАГ 02</div>
-            <strong>Скачай лаунчер</strong>
-            <p class="small muted" style="margin:6px 0 0;line-height:1.55">
-              Открой профиль и скачай <span class="mono">NexonLauncher.exe</span>. Он сам скачает клиент и Fabric 1.21.11.
-            </p>
-          </div>
-          <div class="card card-hover">
-            <div class="step-num">ШАГ 03</div>
-            <strong>Войди и играй</strong>
-            <p class="small muted" style="margin:6px 0 0;line-height:1.55">
-              Авторизуйся по логину, ключу <span class="mono">NXN</span> или в 1 клик через сайт — обновления прилетают сами.
-            </p>
-          </div>
+          <button type="button" class="screen-preview" aria-label="Увеличить изображение лаунчера">
+            ${screens.map(([slug,label],i)=>`<img id="preview-${slug}" loading="lazy" decoding="async" width="1120" height="700"
+              src="/launcher-${slug}.png" alt="Лаунчер Nexson — ${label}" ${i?"hidden":""} />`).join("")}
+          </button>
+        </div>
+        <dialog class="full-screen" aria-label="Лаунчер Nexson"><button type="button" aria-label="Закрыть">×</button><img alt="" /></dialog>
+      </section>
+
+      <section class="section reveal" id="start">
+        <div class="section-head"><h2>Как начать играть</h2></div>
+        <div class="grid-3 onboarding">
+          <article><span>01</span><h3>Создай аккаунт</h3>
+            <p>Пробный доступ действует два часа с момента <a href="/register" data-link>регистрации</a>.</p></article>
+          <article><span>02</span><h3>Скачай лаунчер</h3>
+            <p>Открой <a href="${user?"/profile":"/login"}" data-link>личный кабинет</a> и скачай NexonLauncher.exe для Windows.</p></article>
+          <article><span>03</span><h3>Нажми «Играть»</h3>
+            <p>Войди через сайт, по логину или ключу. Лаунчер установит клиент и Fabric 1.21.11.</p></article>
         </div>
       </section>
 
       <section class="section reveal" id="pricing">
         <div class="section-head">
-          <div>
-            <h2 class="title-chrome">Тарифы подписки</h2>
-            <p>Подписка начисляется прямо на аккаунт</p>
-          </div>
-          ${betaPrice > 0 ? `<span class="pill">Доступ Beta: +${betaPrice} ₽</span>` : `<span class="pill">Beta временно закрыта</span>`}
+          <h2>Тарифы</h2>
+          <span class="muted">В каждом тарифе есть облако и автообновления</span>
         </div>
-        <div class="grid-3 stagger">
-          ${(s.settings?.plans || [])
-            .map(
-              (p) => `
-            <div class="card card-hover price-card ${p.lifetime ? "card-featured" : ""}">
-              <div class="between">
-                <strong>${esc(p.title)}</strong>
-                <span class="pill">${p.lifetime ? "Навсегда" : p.days + " дн."}</span>
-              </div>
-              <div class="price-val">${p.priceRub} ₽</div>
-              <p class="small muted" style="margin:0;flex:1;line-height:1.55">
-                Доступ к клиенту 1.21.11 Fabric, автообновлениям через лаунчер и личному профилю.
-              </p>
-              <button class="btn ${p.lifetime ? "btn-primary" : ""}" data-buy-plan="${esc(p.id)}">Оформить заявку</button>
-            </div>`
-            )
-            .join("")}
+        <div class="grid-3">
+          ${(s.settings?.plans || []).map(p=>`
+            <article class="card price-card ${p.lifetime?"permanent":""}">
+              <h3>${icon(p.lifetime?"infinity":"clock")}${esc(p.title)}</h3>
+              <div class="price-val">${esc(p.priceRub)} <span>₽</span></div>
+              <button class="btn ${p.lifetime?"btn-primary":""}" data-buy-plan="${esc(p.id)}">Оформить заявку ${icon("arrow")}</button>
+            </article>`).join("") || `<p class="muted">Сейчас нет доступных тарифов. <a data-link href="/support">Поддержка →</a></p>`}
         </div>
-        <div class="card card-hover" style="margin-top:16px">
-          <div class="between">
-            <div>
-              <strong>Доступ к Beta-обновлениям</strong>
-              <p class="small muted" style="margin:4px 0 0">Тестовые сборки выходят раньше и чаще, возможны ошибки. Можно добавить к текущей подписке.</p>
-            </div>
-            <button class="btn btn-sm" id="buyBetaOnlyBtn" ${betaPrice > 0 ? "" : "disabled"}>
-              ${betaPrice > 0 ? `Добавить Beta · ${betaPrice} ₽` : "Цена не задана"}
-            </button>
-          </div>
-        </div>
+        ${betaPrice>0 ? `<div class="between beta-option"><div><strong>Ранний доступ к Beta</strong>
+          <p>Тестируй обновления до релиза. В тестовых сборках возможны ошибки.</p></div>
+          <button class="btn" id="buyBetaOnlyBtn">Добавить Beta · ${esc(betaPrice)} ₽</button></div>`:""}
       </section>
-
-      <section class="section reveal">
-        <div class="section-head">
-          <div>
-            <h2 class="title-chrome">Последние обновления</h2>
-            <p>Актуальные изменения клиента и лаунчера</p>
-          </div>
-          <a href="/changelog" data-link class="btn btn-sm">Вся история →</a>
-        </div>
-        <div class="grid-2 stagger">
-          ${(s.changelog || []).slice(0, 4).map(renderChangelogCard).join("")}
-        </div>
-      </section>
+      ${s.changelog?.length ? `<section class="section reveal">
+        <div class="section-head"><h2>Последние обновления</h2><a href="/changelog" data-link class="text-link">Вся история ${icon("arrow")}</a></div>
+        <div class="grid-2">${s.changelog.slice(0,4).map(renderChangelogCard).join("")}</div>
+      </section>` : ""}
     </div>
   `;
 }
@@ -335,13 +316,13 @@ function renderChangelogPage() {
 
 function renderLoginPage() {
   return `
-    <div class="page-view" style="max-width:420px;margin:36px auto">
+    <div class="page-view access"><div class="access-art"><canvas class="night" aria-hidden="true"></canvas>${crystalStage()}<strong>Nexson</strong></div>
       <div class="card">
         <h2 class="title-chrome" style="margin:0 0 6px;font-size:26px">Вход в аккаунт</h2>
         <p class="small muted" style="margin:0 0 18px">Один логин для сайта и лаунчера.</p>
         <form id="loginForm">
-          <div class="field"><label>Логин или Email</label><input class="input" name="login" required autocomplete="username" placeholder="Логин или почта" /></div>
-          <div class="field"><label>Пароль</label><input class="input" type="password" name="password" required autocomplete="current-password" /></div>
+          <div class="field"><label for="loginForm-login">Логин или Email</label><input class="input" id="loginForm-login" name="login" required autocomplete="username" placeholder="Логин или почта" /></div>
+          <div class="field"><label for="loginForm-password">Пароль</label><input class="input" type="password" id="loginForm-password" name="password" required autocomplete="current-password" /></div>
           <button class="btn btn-primary" style="width:100%" type="submit">Войти</button>
         </form>
         <div class="small muted" style="margin-top:14px;text-align:center">
@@ -354,15 +335,15 @@ function renderLoginPage() {
 
 function renderRegisterPage() {
   return `
-    <div class="page-view" style="max-width:420px;margin:36px auto">
+    <div class="page-view access"><div class="access-art"><canvas class="night" aria-hidden="true"></canvas>${crystalStage()}<strong>Nexson</strong></div>
       <div class="card">
         <span class="pill pill-ok" style="margin-bottom:10px">2 часа бесплатно</span>
         <h2 class="title-chrome" style="margin:0 0 6px;font-size:26px">Регистрация</h2>
-        <p class="small muted" style="margin:0 0 18px">Сразу откроется пробный период на 2 часа.</p>
+        <p class="small muted" style="margin:0 0 18px">Этот аккаунт подойдёт и для лаунчера.</p>
         <form id="registerForm">
-          <div class="field"><label>Логин для сайта и лаунчера</label><input class="input" name="username" required pattern="[A-Za-z0-9_]{3,20}" autocomplete="username" placeholder="Придумайте логин" /></div>
-          <div class="field"><label>Email</label><input class="input" type="email" name="email" required placeholder="you@example.com" /></div>
-          <div class="field"><label>Пароль (от 6 символов)</label><input class="input" type="password" name="password" required minlength="6" /></div>
+          <div class="field"><label for="registerForm-username">Логин для сайта и лаунчера</label><input class="input" id="registerForm-username" name="username" required pattern="[A-Za-z0-9_]{3,20}" autocomplete="username" placeholder="Придумайте логин" /></div>
+          <div class="field"><label for="registerForm-email">Email</label><input class="input" type="email" id="registerForm-email" name="email" required placeholder="you@example.com" /></div>
+          <div class="field"><label for="registerForm-password">Пароль (от 6 символов)</label><input class="input" type="password" id="registerForm-password" name="password" required minlength="6" /></div>
           <button class="btn btn-primary" style="width:100%" type="submit">Создать аккаунт</button>
         </form>
         <div class="small muted" style="margin-top:14px;text-align:center">
@@ -636,6 +617,7 @@ async function renderAdminPage() {
   let overview = null;
   try {
     overview = await api("/api/admin/overview");
+    if (!overview?.stats) throw new Error("Нет данных панели");
     state.adminData = overview;
   } catch {
     return `
@@ -1145,11 +1127,20 @@ function scriptsPage() {
 }
 
 let revealObserver = null;
+let sectionObserver;
 function initScrollReveals() {
+  sectionObserver?.disconnect();
+  if (root.querySelector(".landing") && "IntersectionObserver" in window) {
+    sectionObserver=new IntersectionObserver(entries=>{
+      const section=entries.find(entry=>entry.isIntersecting)?.target;
+      if(section && section.isConnected) markRoute(section.id==="pricing"?"#pricing":section.classList.contains("intro")?"/":"#inside");
+    },{rootMargin:"-25% 0px -65% 0px"});
+    root.querySelectorAll(".intro,#inside,#start,#pricing").forEach(section=>sectionObserver.observe(section));
+  }
   if (revealObserver) revealObserver.disconnect();
   const els = document.querySelectorAll(".reveal");
   if (!els.length) return;
-  if (!("IntersectionObserver" in window)) {
+  if (reducedMotion.matches || !("IntersectionObserver" in window)) {
     els.forEach((el) => el.classList.add("is-visible"));
     return;
   }
@@ -1162,7 +1153,7 @@ function initScrollReveals() {
         }
       }
     },
-    { threshold: 0.08, rootMargin: "0px 0px -30px 0px" }
+    { threshold: 0, rootMargin: "0px 0px 32px 0px" }
   );
   els.forEach((el) => revealObserver.observe(el));
 }
@@ -1185,56 +1176,18 @@ async function render(opts = {}) {
   else html = renderHome();
 
   if (id !== renderId) return;
-  const commitDom = () => {
-    if (id !== renderId) return;
-    root.innerHTML = html;
-    root.dataset.route = r;
-    bindDynamicEvents();
-    if (root.querySelector("#hub")) bindCommunity(root.querySelector("#hub"), api, esc, toast, state.me.user.uid);
-    initScrollReveals();
-  };
-  if (opts.animateRoute && !reducedMotion.matches && document.startViewTransition) {
-    const transition = document.startViewTransition(commitDom);
-    await transition.updateCallbackDone;
-  } else {
-    commitDom();
-  }
+  root.innerHTML=html;
+  root.dataset.route=r;
+  if(opts.animateRoute && !reducedMotion.matches) root.firstElementChild?.classList.add("arriving");
+  bindDynamicEvents();
+  if (root.querySelector("#hub")) bindCommunity(root.querySelector("#hub"), api, esc, toast, state.me.user.uid);
+  initScrollReveals();
+  bindShowcase(root);
 }
 
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
-let releasePrism = () => {};
-function bindPrism() {
-  releasePrism();
-  const scene = root.querySelector(".journey");
-  if (!scene) return;
-  const gem = scene.querySelector(".orbit");
-  const hero = scene.querySelector(".hero");
-  let frame = 0;
-  function paint() {
-    frame = 0;
-    const rect = scene.getBoundingClientRect();
-    if (rect.bottom < 0 || rect.top > innerHeight) return;
-    const height = hero.offsetHeight;
-    const progress = reducedMotion.matches ? 0 : Math.max(0, Math.min(1, -rect.top / height));
-    const t = progress * progress * (3 - 2 * progress);
-    const compact = innerWidth <= 760;
-    const dx = compact ? 28 : 25;
-    const dy = compact ? height * .63 : rect.height * .5;
-    gem.style.transform = `translate3d(${dx*t}vw,${dy*t}px,0) rotate(${t*112}deg) scale(${1-t*(compact ? .74 : .2)})`;
-    hero.querySelector("h1").style.transform = `translateY(${-progress*70}px) scale(${1+progress*.15})`;
-  }
-  function queue() { if (!frame) frame = requestAnimationFrame(paint); }
-  const controller = new AbortController();
-  const opts = {signal:controller.signal,passive:true};
-  window.addEventListener("scroll",queue,opts);
-  window.addEventListener("resize",queue,opts);
-  reducedMotion.addEventListener("change",queue,opts);
-  releasePrism = () => {controller.abort();cancelAnimationFrame(frame);};
-  queue();
-}
 
 function bindDynamicEvents() {
-  bindPrism();
   document.getElementById("privacy")?.addEventListener("submit", async e=>{
     e.preventDefault();
     const form = new FormData(e.target);
@@ -1422,7 +1375,10 @@ function bindDynamicEvents() {
 
 document.addEventListener("click", async (e) => {
   const link = e.target.closest("a[data-link]");
-  if (link) { e.preventDefault(); navigate(link.getAttribute("href")); return; }
+  if (link) {
+    if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault(); navigate(link.getAttribute("href")); return;
+  }
 
   const goAdmin = e.target.closest("[data-go-admin]");
   if (goAdmin) { navigate("/admin", { adminTab: goAdmin.dataset.goAdmin }); return; }
@@ -1574,7 +1530,12 @@ document.addEventListener("submit", async (e) => {
   }
 });
 
-window.addEventListener("popstate", () => { state.route = window.location.pathname; render({ animateRoute: true }); });
+window.addEventListener("popstate", () => {
+  setMenu(false);
+  if(state.route===location.pathname && state.route==="/") { renderHeader(); return; }
+  state.route=location.pathname;
+  render({animateRoute:true});
+});
 
 setInterval(() => {
   const el = document.getElementById("liveSubTimer");
@@ -1585,4 +1546,4 @@ if (location.hash === "#profile" || location.hash === "#overview") {
   state.route = location.hash === "#profile" ? "/profile" : "/scripts";
   history.replaceState({}, "", state.route);
 }
-refreshCore().then(render).then(()=>{if(location.hash==="#pricing") document.getElementById("pricing")?.scrollIntoView();});
+refreshCore().then(render).then(()=>{if(location.hash)scrollToRoute();});

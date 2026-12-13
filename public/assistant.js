@@ -169,7 +169,7 @@ export function mountAssistant(host,uid,{esc,toast,js,open,example}){
   };
 
   host.innerHTML=`<div class="ai-frame"><header class="ai-bar">
-    <img src="/gem.svg" alt="" width="32" height="32"><h2>Мини-AI</h2>
+    <img src="/crystal.png" alt="" width="32" height="32"><h2>Мини-AI</h2>
     <select id="ai-history" aria-label="История диалогов"></select>
     <button type="button" class="btn" data-ai="new">＋ Новый чат</button>
     <button type="button" class="btn" data-ai="delete" title="Удалить диалог" aria-label="Удалить диалог">×</button></header>
@@ -200,7 +200,7 @@ export function mountAssistant(host,uid,{esc,toast,js,open,example}){
       ${m.code?`<details><summary>${m.kind==="js"?"JavaScript":"JSON"} · Показать код</summary><pre>${esc(m.code)}</pre></details>
         <div class="hub-actions"><button type="button" class="btn" data-ai="copy" data-i="${i}">Копировать</button>
         <button type="button" class="btn" data-ai="edit" data-i="${i}">В редактор →</button></div>`:""}</div>`).join(""):
-      `<div class="ai-empty"><img src="/prism.webp" width="100" height="96" alt=""><h2>С чего начнём?</h2><p>Попроси сделать виджет HUD или задай вопрос по Nexson.<br>Отвечает мгновенно без нагрузки на компьютер.</p></div>`;
+      `<div class="ai-empty"><img src="/crystal.png" width="100" height="96" alt=""><h2>С чего начнём?</h2><p>Попроси сделать виджет HUD или задай вопрос по Nexson.<br>Отвечает мгновенно без нагрузки на компьютер.</p></div>`;
     if(busy)log.insertAdjacentHTML("beforeend",'<div class="ai-msg bot"><b>Мини-AI</b><div>Печатаю…</div></div>');
     log.querySelectorAll("canvas[data-mc-idx]").forEach(c=>{
       const msg=chat.messages[Number(c.dataset.mcIdx)];

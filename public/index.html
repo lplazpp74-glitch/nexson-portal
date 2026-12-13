@@ -6,29 +6,28 @@
   <title>NEXSON — Minecraft 1.21.11 Fabric Client</title>
   <meta name="theme-color" content="#000000" />
   <meta name="description" content="Nexson Client для Minecraft 1.21.11 Fabric. Чистый чёрный интерфейс, облачные конфиги, друзья и быстрые обновления." />
-  <link rel="icon" href="/gem.svg" type="image/svg+xml" />
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&family=Space+Grotesk:wght@600;700&display=swap" rel="stylesheet" />
+  <link rel="icon" href="/crystal.png" type="image/png" />
+  <link rel="preload" href="/unbounded-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin />
   <link rel="stylesheet" href="/styles.css" />
   <link rel="stylesheet" href="/chrome.css" />
 </head>
 <body>
-  <div class="void-grid" aria-hidden="true"></div>
   <div class="bg-glow" aria-hidden="true"></div>
-  <div class="top-beam" aria-hidden="true"></div>
+  <div class="read-progress" aria-hidden="true"></div>
 
   <header class="topbar">
     <div class="topbar-inner">
       <a href="/" class="brand" data-link>
         <span class="brand-gem">
-          <img src="/gem.svg" width="24" height="24" alt="" />
+          <img src="/crystal.png" width="34" height="34" alt="" />
         </span>
         <span class="brand-name">NEXSON</span>
       </a>
 
-      <nav class="nav-pill" id="mainNav">
+      <nav class="nav-pill" id="mainNav" aria-label="Меню">
         <a href="/" data-link data-route="/">Главная</a>
+        <a href="/#inside" data-link data-route="#inside">Возможности</a>
+        <a href="/#pricing" data-link data-route="#pricing">Тарифы</a>
         <a href="/changelog" data-link data-route="/changelog">Обновления</a>
         <a href="/support" data-link data-route="/support">Поддержка</a>
         <a href="/community" data-link data-route="/community" id="navCommunity" class="hidden">Сообщество</a>
@@ -36,10 +35,11 @@
       </nav>
 
       <div id="headerAuthArea" class="header-auth"></div>
+      <button class="menu-toggle" type="button" aria-controls="mainNav" aria-expanded="false" aria-label="Меню"><i></i><i></i></button>
     </div>
   </header>
 
-  <main id="appRoot" class="app-root"></main>
+  <main id="appRoot" class="app-root"><div class="loading-mark" role="status"><img src="/crystal.png" width="60" alt="Загрузка Nexson"></div></main>
 
   <footer class="footer">
     <div class="footer-inner">
@@ -51,11 +51,11 @@
         <a href="/scripts" data-link>Скрипты</a>
         <a href="/changelog" data-link>Обновления</a>
         <a href="/support" data-link>Поддержка</a>
-        <a href="/community" data-link data-route="/community" id="navCommunity" class="hidden">Сообщество</a>
+        <a href="/community" data-link data-route="/community" id="footerCommunity" class="hidden">Сообщество</a>
         <a href="/admin" data-link>Владельцу</a>
       </div>
     </div>
-    <div class="signature" aria-hidden="true">NEXSON</div>
+    <a class="signature" href="/" data-link aria-label="Nexson, на главную">Nexson</a>
   </footer>
 
   <div id="toastStack" class="toast-stack" aria-live="polite"></div>

@@ -133,26 +133,53 @@ export function bindCommunity(hub,api,esc,toast,uid){
     if(tab==="packs"){
       const {items}=await api("/api/resourcepacks");
       if(n!==epoch)return;
-      view.innerHTML=`<div class="hub-row"><h2>Ресурспаки для PvP и FunTime · ${items.length}</h2><span class="small muted">Чёрно-белые, тёмные и топ PvP 1.21</span></div>
-        <div class="hub-grid">${items.map(x=>`<article class="hub-box">
-          <img class="${x.icon?"cover":"mark"}" src="${esc(x.icon||"/gem.svg")}" alt="" loading="lazy">
-          <small>${esc(x.style)} · ${esc(x.tag)}</small>
-          <h2>${esc(x.title)}</h2>
+      let packStyle="Все", packQ="";
+      const renderPacks=()=>{
+        const q=packQ.trim().toLowerCase();
+        const filtered=items.filter(x=>(packStyle==="Все"||x.style.includes(packStyle))&&(!q||x.title.toLowerCase().includes(q)||x.tag.toLowerCase().includes(q)||x.description.toLowerCase().includes(q)));
+        const grid=view.querySelector("#packs-grid");
+        const countEl=view.querySelector("#packs-count");
+        if(countEl)countEl.textContent=`${filtered.length}`;
+        if(!grid)return;
+        grid.innerHTML=filtered.length?filtered.map(x=>`<article class="hub-box">
+          <div style="display:flex;align-items:center;gap:14px">
+            <img src="${esc(x.icon||"/crystal.png")}" alt="" loading="lazy" style="width:56px;height:56px;border-radius:12px;object-fit:cover;flex-shrink:0;border:1px solid rgba(255,255,255,0.12);background:rgba(255,255,255,0.04)">
+            <div style="min-width:0">
+              <small>${esc(x.style)} · ${esc(x.tag)}</small>
+              <h2 style="margin:4px 0 0;font-size:16px">${esc(x.title)}</h2>
+            </div>
+          </div>
           <p>${esc(x.description)}</p>
           <div class="hub-actions">
             <a class="btn btn-primary" href="${esc(x.url)}" download="${esc(x.filename)}" target="_blank" rel="noopener">Скачать .zip (${Math.max(1,Math.round((x.size||0)/1024))} КБ)</a>
           </div>
-        </article>`).join("")}</div>`;
+        </article>`).join(""):`<div class="hub-empty"><h2>Ничего не найдено</h2><p>Попробуй другой фильтр или запрос</p></div>`;
+      };
+      view.innerHTML=`<div class="hub-row" style="flex-wrap:wrap;gap:10px">
+          <h2>Ресурспаки для PvP и FunTime · <span id="packs-count">${items.length}</span></h2>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            ${["Все","Чёрно-белый","FunTime","Тёмный"].map((s,i)=>`<button type="button" class="btn ${i===0?"btn-primary":""}" data-pstyle="${s}">${s}</button>`).join("")}
+            <input id="packs-search" class="input" type="search" placeholder="Поиск пака..." style="max-width:190px">
+          </div>
+        </div>
+        <div class="hub-grid" id="packs-grid"></div>`;
+      renderPacks();
+      view.querySelectorAll("[data-pstyle]").forEach(btn=>btn.onclick=()=>{
+        packStyle=btn.dataset.pstyle;
+        view.querySelectorAll("[data-pstyle]").forEach(b=>b.classList.toggle("btn-primary",b===btn));
+        renderPacks();
+      });
+      view.querySelector("#packs-search").oninput=e=>{packQ=e.target.value;renderPacks();};
       return;
     }
     const {items}=await get("posts?type="+tab);
     if(n!==epoch)return;
     view.innerHTML=`<div class="hub-row"><h2>${tabs[tab]} · ${items.length}</h2>${button("new","＋ Опубликовать","",true)}</div>
-       <div class="hub-grid">${items.map(x=>`<article class="hub-box"><img class="${x.image?"cover":"mark"}" src="${esc(x.image||"/gem.svg")}" alt="" loading="lazy">
+       <div class="hub-grid">${items.map(x=>`<article class="hub-box"><img class="${x.image?"cover":"mark"}" src="${esc(x.image||"/crystal.png")}" alt="" loading="lazy">
        <small>${esc(x.author)} · ${labels[x.kind]}</small><h2>${esc(x.title)}</h2><p>${esc(x.description)}</p>
        <div class="hub-actions">${button("read",x.kind==="config"?"Файл":"Код",x.id)}${button("install",x.queued?"В очереди":x.kind==="config"?"В лаунчер":"JSON → Лаунчер",x.id,true)}${x.mine?button("delete","Удалить",x.id):""}</div>
        <div class="source" hidden></div></article>`).join("")}</div>
-       ${items.length?"":`<div class="hub-empty"><img src="/prism.webp" alt=""><h2>Пока нет публикаций</h2><p>${tab==="config"?"Загрузи первый .nexon":"Создай виджет в Мини-AI или добавь свой скрипт"}</p></div>`}`;
+       ${items.length?"":`<div class="hub-empty"><img src="/crystal.png" alt=""><h2>Пока нет публикаций</h2><p>${tab==="config"?"Загрузи первый .nexon":"Создай виджет в Мини-AI или добавь свой скрипт"}</p></div>`}`;
   }
   function download(kind,code,id="widget"){
     const a=document.createElement("a");
