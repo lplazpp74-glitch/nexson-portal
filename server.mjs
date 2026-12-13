@@ -816,9 +816,9 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname.startsWith("/api/community/") || pathname.startsWith("/v1/community/")) {
       const launcher = pathname.startsWith("/v1/");
-      const inbox = /\/community\/(inbox|ack)$/.test(pathname);
+      const launcherAllowed = /\/community\/(inbox|ack|posts|post\/[^/]+)$/.test(pathname);
       const user = launcher ? getLauncherSession(req)?.user : getWebUser(req);
-      if (!user || user.banned || launcher!==inbox || (launcher && !store.resolveAccess(user).active))
+      if (!user || user.banned || (launcher && !launcherAllowed) || (launcher && !store.resolveAccess(user).active))
         return sendJson(res,401,{ok:false,message:"Требуется вход в аккаунт"});
       if (method==="POST" && !launcher) {
         if (!req.headers["content-type"]?.startsWith("application/json") ||
