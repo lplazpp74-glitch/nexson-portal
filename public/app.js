@@ -505,48 +505,60 @@ function renderProfilePage() {
           <a href="/support" data-link class="btn btn-sm btn-primary">Подать апелляцию</a>
         </div>
       </div>` : ""}
-    ${me.canModerateTickets ? `
+    ${me.canModerateTickets ? (() => {
+      const allStaff = me.staffTickets || [];
+      const pTab = state.profileTicketTab === "idea" ? "idea" : "help";
+      const helpCount = allStaff.filter((t) => t.category !== "idea" && t.status === "open").length;
+      const ideaCount = allStaff.filter((t) => t.category === "idea" && t.status === "open").length;
+      const visible = allStaff
+        .filter((t) => (pTab === "idea" ? t.category === "idea" : t.category !== "idea"))
+        .sort((a, b) => (a.status === b.status ? (a.category === "appeal" ? -1 : 1) : a.status === "open" ? -1 : 1));
+      return `
       <section class="card" style="margin-top:16px">
-        <div class="between" style="margin-bottom:12px">
+        <div class="between" style="margin-bottom:12px;flex-wrap:wrap;gap:10px">
           <div>
-            <h3 style="margin:0;font-size:16px">Чат с апелляциями и поддержкой</h3>
-            <p class="small muted" style="margin:4px 0 0">Все обращения и апелляции пользователей прямо в вашем профиле.</p>
+            <h3 style="margin:0;font-size:16px">${pTab === "idea" ? "Идеи игроков" : "Чат с апелляциями и поддержкой"}</h3>
+            <p class="small muted" style="margin:4px 0 0">${pTab === "idea" ? "Предложения по добавлению функций в клиент и на сайт." : "Обращения и апелляции пользователей прямо в вашем профиле."}</p>
           </div>
-          <span class="pill">${(me.staffTickets || []).filter((t) => t.status === "open").length} открыто</span>
+          <div class="tabs">
+            <button class="tab-btn ${pTab === "help" ? "active" : ""}" data-profile-ticket-tab="help">Помощь (${helpCount})</button>
+            <button class="tab-btn ${pTab === "idea" ? "active" : ""}" data-profile-ticket-tab="idea">Идеи (${ideaCount})</button>
+          </div>
         </div>
-        ${(me.staffTickets || []).length ? [...(me.staffTickets || [])]
-          .sort((a, b) => (a.status === b.status ? (a.category === "appeal" ? -1 : 1) : a.status === "open" ? -1 : 1))
+        ${visible.length ? visible
           .map((t) => `
             <div class="card" style="margin-top:10px;background:rgba(255,255,255,0.02)">
-              <div class="between" style="margin-bottom:8px">
+              <div class="between" style="margin-bottom:8px;flex-wrap:wrap;gap:8px">
                 <div class="row" style="gap:8px;flex-wrap:wrap">
                   <strong>#${esc(t.id)} · ${esc(t.subject)}</strong>
-                  <span class="pill ${t.category === "appeal" ? "pill-warn" : ""}">${t.category === "appeal" ? "Апелляция" : "Поддержка"}</span>
+                  <span class="pill ${t.category === "appeal" ? "pill-warn" : t.category === "idea" ? "pill-ok" : ""}">${t.category === "appeal" ? "Апелляция" : t.category === "idea" ? "Идея" : "Поддержка"}</span>
                   <span class="small muted">UID ${t.uid} (${esc(t.username)})</span>
                 </div>
                 <div class="row" style="gap:8px">
                   <span class="pill ${t.status === "open" ? "pill-ok" : ""}">${t.status === "open" ? "Открыт" : "Закрыт"}</span>
                   <button class="btn btn-sm" data-toggle-ticket="${esc(t.id)}" data-reopen="${t.status === "open" ? "0" : "1"}">${t.status === "open" ? "Закрыть" : "Открыть"}</button>
+                  <button class="btn btn-sm btn-danger" data-delete-ticket="${esc(t.id)}">Удалить</button>
                 </div>
               </div>
               <div style="display:flex;flex-direction:column;gap:6px;margin-bottom:10px">
                 ${(t.messages || []).map((m) => `
                   <div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,0.03);border:1px solid rgba(255,255,255,0.06)">
                     <div class="between small muted">
-                      <span>${esc(m.author)} ${m.authorRole === "owner" ? "· Владелец" : m.authorRole === "admin" ? "· Админ" : m.authorRole === "support" ? "· Саппорт" : ""}</span>
-                      <span>${fmtDate(m.createdAt)}</span>
+                      <span>${esc(m.authorName || m.author || "Игрок")} ${m.authorRole === "owner" ? "· Владелец" : m.authorRole === "admin" ? "· Админ" : m.authorRole === "support" ? "· Саппорт" : ""}</span>
+                      <span>${fmtDateTime(m.at || m.createdAt)}</span>
                     </div>
                     <div style="margin-top:4px;font-size:13px">${esc(m.text)}</div>
                   </div>
                 `).join("")}
               </div>
               <form class="row ticket-reply-form" data-ticket-id="${esc(t.id)}">
-                <input class="input" name="text" required placeholder="Ответить на обращение..." />
+                <input class="input" name="text" required placeholder="${t.category === "idea" ? "Ответить (например: Добавлено / В работе)..." : "Ответить на обращение..."}" />
                 <button class="btn btn-sm btn-primary" type="submit">Ответить</button>
               </form>
             </div>
-          `).join("") : `<p class="small muted">Обращений и апелляций пока нет.</p>`}
-      </section>` : ""}
+          `).join("") : `<p class="small muted">${pTab === "idea" ? "Идей от игроков пока нет." : "Обращений и апелляций пока нет."}</p>`}
+      </section>`;
+    })() : ""}
   `;
 }
 
@@ -559,32 +571,43 @@ async function renderSupportPage() {
     </div>`;
   }
   const data = await api("/api/tickets").catch(() => ({ tickets: [], canModerate: false }));
-  const tickets = data.tickets || [];
+  const sTab = state.supportTab === "idea" ? "idea" : "help";
+  const allTickets = data.tickets || [];
+  const tickets = allTickets.filter((t) => (sTab === "idea" ? t.category === "idea" : t.category !== "idea"));
 
   return `
     <div class="page-view" style="display:flex;flex-direction:column;gap:16px">
-      <div>
-        <h2 class="title-chrome" style="margin:0">Поддержка</h2>
-        <p class="small muted" style="margin:4px 0 0">${data.canModerate ? "Вы видите все обращения пользователей" : "Ваши обращения"}</p>
+      <div class="between" style="flex-wrap:wrap;gap:10px">
+        <div>
+          <h2 class="title-chrome" style="margin:0">${sTab === "idea" ? "Добавить идею" : "Помощь и поддержка"}</h2>
+          <p class="small muted" style="margin:4px 0 0">${data.canModerate ? "Вы видите все обращения и идеи пользователей" : sTab === "idea" ? "Предложите функцию или улучшение — владелец увидит и ответит" : "Задайте вопрос поддержке или подайте апелляцию"}</p>
+        </div>
+        <div class="tabs">
+          <button class="tab-btn ${sTab === "help" ? "active" : ""}" data-support-tab="help">Помощь</button>
+          <button class="tab-btn ${sTab === "idea" ? "active" : ""}" data-support-tab="idea">Добавить идею</button>
+        </div>
       </div>
       <div class="card">
-        <h3 style="margin:0 0 12px;font-size:15px">Новое обращение</h3>
+        <h3 style="margin:0 0 12px;font-size:15px">${sTab === "idea" ? "Новая идея для Nexson" : "Новое обращение"}</h3>
         <form id="newTicketForm">
-          <div class="field"><label>Тип обращения</label><select class="select" name="category"><option value="support">Вопрос в поддержку</option><option value="appeal">Апелляция (бан / HWID)</option></select></div>
-          <div class="field"><label>Тема</label><input class="input" name="subject" required placeholder="Например: Сброс HWID или апелляция" /></div>
-          <div class="field"><label>Описание</label><textarea class="textarea" name="text" required></textarea></div>
-          <button class="btn btn-primary btn-sm" type="submit">Отправить</button>
+          ${sTab === "idea"
+            ? `<input type="hidden" name="category" value="idea" />`
+            : `<div class="field"><label>Тип обращения</label><select class="select" name="category"><option value="support">Вопрос в поддержку</option><option value="appeal">Апелляция (бан / HWID)</option></select></div>`}
+          <div class="field"><label>${sTab === "idea" ? "Название идеи" : "Тема"}</label><input class="input" name="subject" required placeholder="${sTab === "idea" ? "Например: Добавить новый визуал или функцию в Aura" : "Например: Сброс HWID или помощь с запуском"}" /></div>
+          <div class="field"><label>${sTab === "idea" ? "Подробности идеи" : "Описание"}</label><textarea class="textarea" name="text" required></textarea></div>
+          <button class="btn btn-primary btn-sm" type="submit">${sTab === "idea" ? "Отправить идею" : "Отправить"}</button>
         </form>
       </div>
       ${tickets
         .map(
           (t) => `
         <div class="card">
-          <div class="between" style="margin-bottom:10px">
-            <div class="row" style="gap:8px;flex-wrap:wrap"><strong>#${esc(t.id)} · ${esc(t.subject)}</strong> <span class="pill ${t.category === "appeal" ? "pill-warn" : ""}">${t.category === "appeal" ? "Апелляция" : "Поддержка"}</span> <span class="small muted">UID ${t.uid} (${esc(t.username)})</span></div>
+          <div class="between" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
+            <div class="row" style="gap:8px;flex-wrap:wrap"><strong>#${esc(t.id)} · ${esc(t.subject)}</strong> <span class="pill ${t.category === "appeal" ? "pill-warn" : t.category === "idea" ? "pill-ok" : ""}">${t.category === "appeal" ? "Апелляция" : t.category === "idea" ? "Идея" : "Поддержка"}</span> <span class="small muted">UID ${t.uid} (${esc(t.username)})</span></div>
             <div class="row" style="gap:8px">
               <span class="pill ${t.status === "open" ? "pill-ok" : ""}">${t.status === "open" ? "Открыт" : "Закрыт"}</span>
               <button class="btn btn-sm" data-toggle-ticket="${esc(t.id)}" data-reopen="${t.status === "open" ? "0" : "1"}">${t.status === "open" ? "Закрыть" : "Открыть"}</button>
+              <button class="btn btn-sm btn-danger" data-delete-ticket="${esc(t.id)}">Удалить</button>
             </div>
           </div>
           <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px">
@@ -1446,6 +1469,26 @@ document.addEventListener("click", async (e) => {
     const approve = resPurchBtn.dataset.approve === "1";
     await api(`/api/admin/purchases/${resPurchBtn.dataset.resolvePurchase}/resolve`, { method: "POST", body: JSON.stringify({ approve }) });
     toast(approve ? "Подтверждено" : "Отклонено"); render(); return;
+  }
+
+  const supTabBtn = e.target.closest("[data-support-tab]");
+  if (supTabBtn) {
+    state.supportTab = supTabBtn.dataset.supportTab;
+    render(); return;
+  }
+
+  const profTicketTabBtn = e.target.closest("[data-profile-ticket-tab]");
+  if (profTicketTabBtn) {
+    state.profileTicketTab = profTicketTabBtn.dataset.profileTicketTab;
+    render(); return;
+  }
+
+  const delTicketBtn = e.target.closest("[data-delete-ticket]");
+  if (delTicketBtn) {
+    await api(`/api/tickets/${delTicketBtn.dataset.deleteTicket}`, { method: "DELETE" });
+    await refreshCore();
+    toast("Обращение удалено");
+    render(); return;
   }
 
   const toggleTicketBtn = e.target.closest("[data-toggle-ticket]");

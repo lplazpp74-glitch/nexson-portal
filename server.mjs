@@ -1246,7 +1246,7 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       const subject = String(body.subject || "").trim().slice(0, 100);
       const text = String(body.text || "").trim().slice(0, 2000);
-      const category = body.category === "appeal" ? "appeal" : "support";
+      const category = body.category === "appeal" ? "appeal" : body.category === "idea" ? "idea" : "support";
       if (subject.length < 3 || text.length < 5) {
         return sendJson(res, 400, { ok: false, message: "Укажите тему и описание проблемы" });
       }
@@ -1319,6 +1319,24 @@ const server = http.createServer(async (req, res) => {
       ticket.updatedAt = new Date().toISOString();
       await store.save();
       return sendJson(res, 200, { ok: true, ticket });
+    }
+
+    const userTicketDelMatch = pathname.match(/^\/api\/tickets\/([^/]+?)(?:\/delete)?$/);
+    if ((method === "DELETE" || (method === "POST" && pathname.endsWith("/delete"))) && userTicketDelMatch) {
+      const user = getWebUser(req);
+      const admin = isAdminAuthorized(req);
+      if (!user && !admin) return sendJson(res, 401, { ok: false, message: "Требуется авторизация" });
+      const idx = store.state.tickets.findIndex((t) => t.id === userTicketDelMatch[1]);
+      if (idx === -1) return sendJson(res, 404, { ok: false, message: "Тикет не найден" });
+      const ticket = store.state.tickets[idx];
+      const canModerate = admin || ["owner", "admin", "support"].includes(user?.role);
+      if (!canModerate && ticket.userId !== user?.id) {
+        return sendJson(res, 403, { ok: false, message: "Нет прав на удаление чужого тикета" });
+      }
+      store.state.tickets.splice(idx, 1);
+      store.logEvent("ticket_delete", `Удалено обращение #${ticket.id} (${ticket.subject})`, { uid: user?.uid || 1 });
+      await store.save();
+      return sendJson(res, 200, { ok: true });
     }
 
     // ───────────────────────── LAUNCHER API (LOGIN + AUTO-AUTH THROUGH SITE) ─────────────────────────
