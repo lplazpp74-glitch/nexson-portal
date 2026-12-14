@@ -1,6 +1,6 @@
 {
-  "build": 3,
-  "version": "0.3-beta",
+  "build": 5,
+  "version": "0.5-beta",
   "channel": "beta",
   "free": true,
   "pc": {
@@ -11,6 +11,6 @@
   "android": {
     "file": "Nexon.apk",
     "url": "/browser/Nexon.apk",
-    "sizeBytes": 4842941
+    "sizeBytes": 4847039
   }
 }
