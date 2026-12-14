@@ -6,11 +6,11 @@
   "pc": {
     "file": "NexonBrowser.exe",
     "url": "/browser/NexonBrowser.exe",
-    "sizeBytes": 9705984
+    "sizeBytes": 9710080
   },
   "android": {
     "file": "Nexon.apk",
     "url": "/browser/Nexon.apk",
-    "sizeBytes": 4482494
+    "sizeBytes": 4486590
   }
 }
